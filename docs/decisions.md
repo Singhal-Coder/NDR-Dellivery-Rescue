@@ -42,3 +42,20 @@ A living record of trade-offs and bug fixes. Add new entries; if a decision chan
 **Base package** moved from `com.dellivery.ndr_rescue` to `com.dellivery.ndr`, so that entities and repositories are component-scanned.
 
 **Spring AI properties** moved from the deprecated `spring.ai.google.genai.chat.options.*` to `spring.ai.google.genai.chat.*`.
+
+## ADR-005: "Bus stop" is a landmark, not an opt-out
+**Status:** locked
+
+- **Problem:** The pre-LLM opt-out check was specified as `\bstop\b`. "Near the bus stop" is an ordinary landmark in an Indian address, so a customer correcting their address would be opted out: the TMS gets an `/opt-out` write and we never message them again.
+- **Decision:** `stop` does not count when it follows `bus`, `auto`, `taxi` or `metro` (space or hyphen). Every other standalone `stop` still opts out.
+- **Why:** The check runs before the model, so nothing downstream can catch a false positive.
+- **Trade-off:** It is a list of known landmarks, not an understanding of the sentence. Phrases such as "last stop" still opt out, and "bus stop" alone never does.
+- **Open:** The Tamil pattern `மட்டும் வேண்டாம்` ("not only/just this") carries a similar false-positive risk and is still enabled, as specified.
+
+## ADR-006: Thinking tokens are counted as output tokens
+**Status:** locked
+
+- **Problem:** Spring AI 2.1.1 fills `getCompletionTokens()` from Gemini's `candidatesTokenCount`, which leaves out thinking tokens. Gemini bills those as output, so cost per rescued shipment would be understated.
+- **Decision:** `LlmExtractorService` records output as `max(completionTokens, totalTokens - promptTokens)`.
+- **Why:** The pilot target (under ₹10 AI cost per rescued shipment) is only meaningful if the figure includes everything billed.
+- **Trade-off:** It assumes the total holds nothing but prompt and output, which fits our calls (no tools). Found by inspecting the library classes and not yet checked against a live Gemini response or bill.
