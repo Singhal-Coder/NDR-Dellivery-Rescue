@@ -1,0 +1,27 @@
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:3307/dellivery_ndr?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+    username: ${DB_USER:root}
+    password: ${DB_PASS:root}
+  flyway:
+    enabled: true
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  ai:
+    model:
+      chat: google-genai
+    google:
+      genai:
+        api-key: ${GEMINI_API_KEY}
+        chat:
+          options:
+            model: ${GEMINI_MODEL:gemini-3.1-flash-lite}
+            temperature: 0.1
+
+app:
+  tms:
+    base-url: ${TMS_BASE_URL:https://d2fx6o52qv8n2b.cloudfront.net}
+    api-key: ${TMS_API_KEY:}
+  eval:
+    hooks-enabled: ${EVAL_HOOKS_ENABLED:false}
