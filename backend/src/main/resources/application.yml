@@ -29,5 +29,4 @@ app:
   tms:
     base-url: ${TMS_BASE_URL:https://d2fx6o52qv8n2b.cloudfront.net}
     api-key: ${TMS_API_KEY:}
-  eval:
-    hooks-enabled: ${EVAL_HOOKS_ENABLED:false}
+  eval-hooks-enabled: ${EVAL_HOOKS_ENABLED:false}

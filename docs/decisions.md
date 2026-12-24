@@ -59,3 +59,16 @@ A living record of trade-offs and bug fixes. Add new entries; if a decision chan
 - **Decision:** `LlmExtractorService` records output as `max(completionTokens, totalTokens - promptTokens)`.
 - **Why:** The pilot target (under ₹10 AI cost per rescued shipment) is only meaningful if the figure includes everything billed.
 - **Trade-off:** It assumes the total holds nothing but prompt and output, which fits our calls (no tools). Found by inspecting the library classes and not yet checked against a live Gemini response or bill.
+
+## ADR-007: Eval hooks and the live eval harness (M4)
+**Status:** locked
+
+- **Tamil opt-out:** `மட்டும் வேண்டாம்` is removed, which closes the open item in ADR-005.
+- **Pricing:** the default rates are now $0.25 input and $1.50 output per million tokens. This supersedes the M3 defaults.
+- **Flag:** the property is `app.eval-hooks-enabled`, set by `EVAL_HOOKS_ENABLED`. It was `app.eval.hooks-enabled`.
+- **Harness:** a JUnit test tagged `live-eval`, enabled only when the `groups` system property names that tag, so no `pom.xml` change was needed. A plain `mvn test` reports it as 1 skipped.
+- **Outcome names:** the agent records `prepaid_conversion`; the harness reads it as the dataset's `prepaid`.
+- **Rescued shipment:** counted only when the conversation also passed, so a wrong date or pincode is not a rescue.
+
+## Open: "stop wasting my time" opts the customer out
+The pre-LLM check treats any standalone `stop` as an opt-out (ADR-005 lists the exceptions). The sample data labels "You people are useless idiots, stop wasting my time" as `close_politely`, in 4 of the 300 conversations. Those 4 fail in the eval whatever the model does. Changing this means choosing between a stricter opt-out rule and the risk of messaging someone who asked us to stop.

@@ -124,7 +124,7 @@ class AgentOrchestratorTest {
         assertThat(c.getResolvedAt()).isNotNull();
         assertThat(c.getInputTokens()).isEqualTo(2000);
         assertThat(c.getOutputTokens()).isEqualTo(200);
-        assertThat(c.getEstimatedCostInr()).isEqualByComparingTo("0.0935");
+        assertThat(c.getEstimatedCostInr()).isEqualByComparingTo("0.0680");
         assertThat(messages.findByConversationIdOrderByCreatedAtAscIdAsc(id))
                 .extracting(Message::getMaskedContent)
                 .contains("kal subah, my number is [PHONE]");
