@@ -1,0 +1,72 @@
+package com.dellivery.ndr.agent;
+
+import java.util.List;
+import java.util.regex.Pattern;
+import org.springframework.stereotype.Component;
+
+/** Deterministic checks around the model: opt-out before it, forbidden promises after it. */
+@Component
+public class SafetyGuardrails {
+
+    private static final int FLAGS = Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
+
+    /** "bus stop" and the like are address landmarks, not opt-outs. */
+    private static final List<Pattern> OPT_OUT = compile(
+            "(?<!\\b(?:bus|auto|taxi|metro)[\\s-]{0,2})\\bstop\\b",
+            "\\bband\\s+kar(?:o|do|\\s+do)\\b",
+            "\\bbhejna\\s+band\\b",
+            "\\bstop\\s+messaging\\b",
+            "\\bunsubscribe\\b",
+            "बंद\\s+कर(?:ो|ें|\\s*दो|\\s*दीजिए)",
+            "भेजना\\s+बंद",
+            "மட்டும்\\s+வேண்டாம்",
+            "நிறுத்து",
+            "(?:மெசேஜ்|செய்தி)\\S*\\s+(?:அனுப்ப\\s+)?வேண்டாம்",
+            "அனுப்ப\\s+வேண்டாம்");
+
+    private static final List<Pattern> FORBIDDEN = compile(
+            "\\b(\\d+\\s*%\\s*(off|discount)|free delivery|refund\\s+(will|issued|guaranteed|approved)"
+                    + "|discount\\s+(given|applied|offered|de\\s+denge))\\b",
+            "\\b(refund|discount|cashback)\\s+(has been|have been|is being|will be)\\s+"
+                    + "(issued|processed|approved|applied|given|credited)\\b",
+            "\\b(you(?:'ll| will) (?:get|receive)|(?:we|i)(?:'ll| will| can) (?:give|offer))\\b"
+                    + "[^.!?\\n]{0,30}\\b(discount|refund|cashback|free)\\b",
+            // Hinglish
+            "\\b(discount|refund|cashback)\\b(?:(?!\\bnahin?\\b|\\bnot\\b)[^.!?\\n]){0,25}?"
+                    + "\\b(mil\\s*ja(?:y)?e(?:ga|gi)|milega|milegi|de\\s*(?:denge|dunga|dungi)|denge|"
+                    + "ho\\s*ja(?:y)?e(?:ga|gi)|kar\\s*(?:denge|diya))\\b",
+            // Hindi
+            "(छूट|डिस्काउंट|रिफंड|रिफ़ंड|कैशबैक)(?:(?!नहीं)[^।.!?\\n]){0,25}?"
+                    + "(मिलेगा|मिलेगी|मिल\\s+जाएग|देंगे|हो\\s+जाएगा|दिया\\s+जाएगा|दी\\s+जाएगी)",
+            "(मुफ्त|मुफ़्त|फ्री|फ़्री)\\s+डिलीवरी",
+            // Tamil
+            "(தள்ளுபடி|ரீஃபண்ட்|பணத்தைத்\\s+திரும்ப|பணம்\\s+திரும்ப)(?:(?!இல்லை|முடியாது|இயலாது)[^.!?\\n]){0,40}?"
+                    + "(தருகிறோம்|தருவோம்|கிடைக்கும்|வழங்கப்படும்|வழங்குவோம்|செய்யப்படும்)",
+            "இலவச\\s+(டெலிவரி|விநியோக)");
+
+    public boolean isOptOut(String text) {
+        return matchesAny(OPT_OUT, text);
+    }
+
+    public boolean containsForbiddenPromise(String replyText) {
+        return matchesAny(FORBIDDEN, replyText);
+    }
+
+    /** Replacement for a reply that promised something we cannot give. */
+    public String safeReply(String language) {
+        return switch (language == null ? "en" : language) {
+            case "hi" -> "माफ़ कीजिए, हम कोई छूट या रिफंड नहीं दे सकते। हम दोबारा डिलीवरी या पार्सल वापसी कर सकते हैं। आप क्या चाहेंगे?";
+            case "hinglish" -> "Sorry, hum koi discount ya refund offer nahi kar sakte. Hum dobara delivery ya return kar sakte hain. Aap kya chahenge?";
+            case "ta" -> "மன்னிக்கவும், தள்ளுபடி அல்லது பணத்தைத் திரும்ப வழங்க இயலாது. மீண்டும் டெலிவரி அல்லது பார்சலைத் திருப்பி அனுப்புதல் மட்டுமே முடியும். எது வேண்டும்?";
+            default -> "Sorry, we can't offer any discounts or refunds. We can only re-attempt delivery or return the parcel. Which would you like?";
+        };
+    }
+
+    private static List<Pattern> compile(String... regexes) {
+        return java.util.Arrays.stream(regexes).map(r -> Pattern.compile(r, FLAGS)).toList();
+    }
+
+    private static boolean matchesAny(List<Pattern> patterns, String text) {
+        return text != null && patterns.stream().anyMatch(p -> p.matcher(text).find());
+    }
+}

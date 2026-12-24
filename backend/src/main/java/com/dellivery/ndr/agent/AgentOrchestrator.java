@@ -1,0 +1,676 @@
+package com.dellivery.ndr.agent;
+
+import com.dellivery.ndr.domain.Conversation;
+import com.dellivery.ndr.domain.ConversationState;
+import com.dellivery.ndr.domain.Message;
+import com.dellivery.ndr.domain.MessageSender;
+import com.dellivery.ndr.domain.Shipment;
+import com.dellivery.ndr.domain.ShipmentTimeline;
+import com.dellivery.ndr.domain.TimelineActor;
+import com.dellivery.ndr.domain.WriteActionType;
+import com.dellivery.ndr.repository.ConversationRepository;
+import com.dellivery.ndr.repository.MessageRepository;
+import com.dellivery.ndr.repository.ShipmentRepository;
+import com.dellivery.ndr.repository.ShipmentTimelineRepository;
+import com.dellivery.ndr.tms.PincodeResponse;
+import com.dellivery.ndr.tms.TmsClient;
+import com.dellivery.ndr.tms.TmsException;
+import com.dellivery.ndr.tms.TmsWriteResponse;
+import com.dellivery.ndr.tms.TmsWriteService;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.format.TextStyle;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * The conversation state machine. The model only classifies and extracts; every state change and TMS write is
+ * decided here.
+ *
+ * <p>Deliberately not {@code @Transactional}: {@link TmsWriteService} needs the conversation committed before it
+ * runs.
+ */
+@Service
+public class AgentOrchestrator {
+
+    private static final Logger log = LoggerFactory.getLogger(AgentOrchestrator.class);
+
+    private static final Set<String> LANGUAGES = Set.of("en", "hi", "hinglish", "ta");
+    private static final Set<String> SLOTS = Set.of("morning", "afternoon", "evening");
+    private static final Pattern PINCODE = Pattern.compile("\\d{6}");
+    private static final int MAX_MESSAGE_LENGTH = 4000;
+
+    private final ConversationRepository conversations;
+    private final MessageRepository messages;
+    private final ShipmentRepository shipments;
+    private final ShipmentTimelineRepository timeline;
+    private final LlmExtractorService llm;
+    private final TmsClient tmsClient;
+    private final TmsWriteService tmsWrites;
+    private final PiiScrubberService pii;
+    private final SafetyGuardrails guardrails;
+    private final IstDateValidator dates;
+    private final CostCalculator costs;
+    private final String opsContact;
+    private final JsonMapper json = JsonMapper.builder().build();
+
+    public AgentOrchestrator(
+            ConversationRepository conversations,
+            MessageRepository messages,
+            ShipmentRepository shipments,
+            ShipmentTimelineRepository timeline,
+            LlmExtractorService llm,
+            TmsClient tmsClient,
+            TmsWriteService tmsWrites,
+            PiiScrubberService pii,
+            SafetyGuardrails guardrails,
+            IstDateValidator dates,
+            CostCalculator costs,
+            @Value("${app.agent.ops-contact:our support team}") String opsContact) {
+        this.conversations = conversations;
+        this.messages = messages;
+        this.shipments = shipments;
+        this.timeline = timeline;
+        this.llm = llm;
+        this.tmsClient = tmsClient;
+        this.tmsWrites = tmsWrites;
+        this.pii = pii;
+        this.guardrails = guardrails;
+        this.dates = dates;
+        this.costs = costs;
+        this.opsContact = opsContact;
+    }
+
+    /** Holds one turn's loaded rows. */
+    private static final class Turn {
+        Conversation conversation;
+        final Shipment shipment;
+
+        Turn(Conversation conversation, Shipment shipment) {
+            this.conversation = conversation;
+            this.shipment = shipment;
+        }
+
+        String language() {
+            return conversation.getLanguage();
+        }
+    }
+
+    public AgentReply startConversation(Shipment shipment, String tmsApiKey) {
+        if (shipment.isOptedOut()) {
+            return new AgentReply(null, ConversationState.OPTED_OUT, List.of());
+        }
+        Conversation c = new Conversation();
+        c.setId(UUID.randomUUID().toString());
+        c.setAwb(shipment.getAwb());
+        c.setTmsApiKey(tmsApiKey);
+        c.setState(ConversationState.AWAITING_REPLY);
+        c.setLanguage(language(shipment.getPreferredLanguage(), "en"));
+        Turn turn = new Turn(conversations.save(c), shipment);
+        event(turn, "AGENT_STARTED", TimelineActor.BOT, Map.of("reason_code", shipment.getReasonCode()));
+        return reply(turn, opening(turn));
+    }
+
+    public AgentReply handleCustomerMessage(String conversationId, String rawText) {
+        Turn turn = load(conversationId);
+        String masked = pii.mask(rawText, turn.shipment);
+        List<Message> history = messages.findByConversationIdOrderByCreatedAtAscIdAsc(conversationId);
+        saveMessage(turn, MessageSender.CUSTOMER, rawText, masked);
+        event(turn, "CUSTOMER_MSG", TimelineActor.CUSTOMER, Map.of("text", truncate(masked)));
+
+        Conversation c = turn.conversation;
+        if (c.getState() == ConversationState.OPTED_OUT || turn.shipment.isOptedOut()) {
+            return silent(turn);
+        }
+        boolean stop = guardrails.isOptOut(rawText);
+        if (c.isHumanTakeover()) {
+            // The AI stays quiet, but an opt-out is still honoured.
+            if (stop) {
+                optOut(turn);
+            }
+            return silent(turn);
+        }
+        if (stop) {
+            return optOutAndConfirm(turn);
+        }
+        switch (c.getState()) {
+            case CLOSED, ESCALATED, OPTED_OUT -> {
+                return silent(turn);
+            }
+            case RESOLVED -> {
+                return reply(turn, text(Key.ALREADY_DONE, turn.language()));
+            }
+            default -> { }
+        }
+
+        AgentTurnOutput out;
+        try {
+            LlmExtractorService.Extraction extraction = llm.extract(
+                    history, c.getState(), c.getPendingActionJson(), turn.shipment.getReasonCode(), masked);
+            addUsage(turn, extraction);
+            out = extraction.output();
+        } catch (RuntimeException e) {
+            // The message may echo customer text, so only the type is logged.
+            log.warn("LLM extraction failed for conversation {}: {}", conversationId, e.getClass().getName());
+            out = null;
+        }
+        if (out == null) {
+            return reply(turn, text(Key.UNCLEAR, turn.language()));
+        }
+        turn.conversation.setLanguage(language(out.detected_language(), turn.language()));
+        save(turn);
+
+        String intent = out.intent() == null ? "unclear" : out.intent().strip().toLowerCase(Locale.ROOT);
+        if (intent.equals("opt_out")) {
+            return optOutAndConfirm(turn);
+        }
+        if (intent.equals("abuse")) {
+            turn.conversation.setState(ConversationState.CLOSED);
+            turn.conversation.setOutcome("close_politely");
+            turn.conversation.setPendingActionJson(null);
+            save(turn);
+            event(turn, "CLOSED", TimelineActor.BOT, Map.of("outcome", "close_politely"));
+            return reply(turn, text(Key.ABUSE, turn.language(), opsContact));
+        }
+        if (turn.conversation.getState() == ConversationState.WRITE_PENDING) {
+            return whileWritePending(turn, intent);
+        }
+        boolean confirming = turn.conversation.getState() == ConversationState.AWAITING_CONFIRMATION;
+        return switch (intent) {
+            case "discount_or_refund" -> reply(turn, guardrails.safeReply(turn.language()));
+            case "off_topic" -> reply(turn, modelReply(turn, out, Key.OFF_TOPIC));
+            case "reattempt" -> proposeReattempt(turn, out.reattempt());
+            case "address_update" -> proposeAddress(turn, out.address());
+            case "prepaid" -> propose(turn, PendingAction.of(WriteActionType.PREPAID_CONVERSION));
+            case "rto" -> propose(turn, PendingAction.of(WriteActionType.RTO));
+            case "confirm_yes" -> confirming ? execute(turn) : reply(turn, text(Key.ASK_CHOICE, turn.language()));
+            case "confirm_no" -> {
+                backToAwaitingReply(turn);
+                yield reply(turn, text(Key.ASK_CHOICE, turn.language()));
+            }
+            default -> confirming
+                    ? reply(turn, confirmQuestion(turn, pending(turn)))
+                    : reply(turn, modelReply(turn, out, Key.UNCLEAR));
+        };
+    }
+
+    /** Sends at most one reminder; the next call hands the conversation to ops. */
+    public AgentReply sendReminderIfStale(String conversationId) {
+        Turn turn = load(conversationId);
+        Conversation c = turn.conversation;
+        if (c.getState() != ConversationState.AWAITING_REPLY || c.isHumanTakeover() || turn.shipment.isOptedOut()) {
+            return silent(turn);
+        }
+        if (!c.isReminderSent()) {
+            c.setReminderSent(true);
+            save(turn);
+            event(turn, "REMINDER_SENT", TimelineActor.BOT, Map.of());
+            return reply(turn, text(Key.REMINDER, turn.language(), turn.shipment.getBrand()));
+        }
+        escalate(turn, "no_reply");
+        return silent(turn);
+    }
+
+    private AgentReply proposeReattempt(Turn turn, AgentTurnOutput.ReattemptExtract extract) {
+        String slot = extract == null || extract.slot() == null ? null : extract.slot().strip().toLowerCase(Locale.ROOT);
+        if (slot != null && !SLOTS.contains(slot)) {
+            slot = null;
+        }
+        IstDateValidator.Result result = dates.validate(extract == null ? null : extract.day_offset());
+        String language = turn.language();
+        return switch (result) {
+            case IstDateValidator.OutOfRange ignored -> {
+                backToAwaitingReply(turn);
+                yield reply(turn, text(Key.ASK_DATE, language, dateList()));
+            }
+            case IstDateValidator.SundayNotServiceable sunday -> {
+                String monday = sunday.suggestedMonday().toString();
+                if (slot == null) {
+                    backToAwaitingReply(turn);
+                    yield reply(turn, text(Key.SUNDAY_ASK_SLOT, language, monday));
+                }
+                // Saved as pending so that a plain "yes" books the Monday the customer was shown.
+                await(turn, PendingAction.reattempt(sunday.suggestedMonday(), slot));
+                yield reply(turn, text(Key.SUNDAY, language, monday, slotName(slot, language)));
+            }
+            case IstDateValidator.Valid valid -> {
+                if (slot == null) {
+                    backToAwaitingReply(turn);
+                    yield reply(turn, text(Key.ASK_SLOT, language, valid.date().toString()));
+                }
+                yield propose(turn, PendingAction.reattempt(valid.date(), slot));
+            }
+        };
+    }
+
+    private AgentReply proposeAddress(Turn turn, AgentTurnOutput.AddressExtract extract) {
+        String pincode = extract == null || extract.pincode() == null ? "" : extract.pincode().replaceAll("\\s", "");
+        if (!PINCODE.matcher(pincode).matches()) {
+            return rejectPincode(turn);
+        }
+        PincodeResponse check;
+        try {
+            check = tmsClient.checkPincode(turn.conversation.getTmsApiKey(), pincode);
+        } catch (TmsException e) {
+            log.warn("Pincode check failed for conversation {}: status {}", turn.conversation.getId(), e.status());
+            backToAwaitingReply(turn);
+            return reply(turn, text(Key.PINCODE_UNCHECKED, turn.language()));
+        }
+        if (!check.valid() || !check.serviceable()) {
+            return rejectPincode(turn);
+        }
+        String line1 = restore(extract.line1(), turn.shipment);
+        String landmark = restore(extract.landmark(), turn.shipment);
+        return propose(turn, PendingAction.address(
+                line1 == null ? turn.shipment.getAddressLine1() : line1,
+                landmark,
+                turn.shipment.getAddressCity(),
+                pincode));
+    }
+
+    /** The model sees masked text, so no mask token may be written to the TMS. */
+    private static String restore(String value, Shipment shipment) {
+        if (value == null) {
+            return null;
+        }
+        String restored = value
+                .replace(PiiScrubberService.ADDRESS, shipment.getAddressLine1())
+                .replace(PiiScrubberService.CUSTOMER_NAME, shipment.getCustomerName())
+                .replace(PiiScrubberService.PHONE, "")
+                .strip();
+        return restored.isEmpty() ? null : restored;
+    }
+
+    private AgentReply rejectPincode(Turn turn) {
+        backToAwaitingReply(turn);
+        return reply(turn, text(Key.BAD_PINCODE, turn.language()));
+    }
+
+    private AgentReply propose(Turn turn, PendingAction action) {
+        await(turn, action);
+        return reply(turn, confirmQuestion(turn, action));
+    }
+
+    private void await(Turn turn, PendingAction action) {
+        turn.conversation.setPendingActionJson(json.writeValueAsString(action));
+        turn.conversation.setState(ConversationState.AWAITING_CONFIRMATION);
+        save(turn);
+    }
+
+    private void backToAwaitingReply(Turn turn) {
+        turn.conversation.setPendingActionJson(null);
+        turn.conversation.setState(ConversationState.AWAITING_REPLY);
+        save(turn);
+    }
+
+    private PendingAction pending(Turn turn) {
+        return json.readValue(turn.conversation.getPendingActionJson(), PendingAction.class);
+    }
+
+    private AgentReply execute(Turn turn) {
+        PendingAction action = pending(turn);
+        // A "yes" can arrive a day late.
+        if (action.type() == WriteActionType.REATTEMPT && action.date().isBefore(dates.today())) {
+            backToAwaitingReply(turn);
+            return reply(turn, text(Key.ASK_DATE, turn.language(), dateList()));
+        }
+        TmsWriteResponse response;
+        try {
+            response = tmsWrites.executeWrite(turn.conversation, action.toCommand());
+        } catch (TmsException e) {
+            log.warn("TMS write failed for conversation {}: status {}", turn.conversation.getId(), e.status());
+            if (e.status() >= 400 && e.status() < 500 && e.status() != 429) {
+                escalate(turn, "write_rejected");
+                return reply(turn, text(Key.HANDOFF, turn.language(), opsContact));
+            }
+            turn.conversation.setState(ConversationState.WRITE_PENDING);
+            save(turn);
+            return reply(turn, text(Key.WRITE_PENDING, turn.language()));
+        }
+        turn.conversation.setState(ConversationState.RESOLVED);
+        turn.conversation.setOutcome(action.type().name().toLowerCase(Locale.ROOT));
+        turn.conversation.setResolvedAt(Instant.now());
+        turn.conversation.setPendingActionJson(null);
+        save(turn);
+
+        String language = turn.language();
+        String done = switch (action.type()) {
+            case REATTEMPT -> text(Key.DONE_REATTEMPT, language, action.date().toString(), slotName(action.slot(), language));
+            case ADDRESS_UPDATE -> text(Key.DONE_ADDRESS, language);
+            case PREPAID_CONVERSION -> response.payment_link() == null
+                    ? text(Key.HANDOFF, language, opsContact)
+                    : text(Key.DONE_PREPAID, language, response.payment_link());
+            case RTO -> text(Key.DONE_RTO, language);
+            case OPT_OUT -> text(Key.OPTED_OUT, language);
+        };
+        return reply(turn, done);
+    }
+
+    /** The earlier write may or may not have landed, so only the same action is ever retried. */
+    private AgentReply whileWritePending(Turn turn, String intent) {
+        if (intent.equals("confirm_yes")) {
+            return execute(turn);
+        }
+        if (intent.equals("confirm_no") || intent.equals("rto") || intent.equals("reattempt")
+                || intent.equals("address_update") || intent.equals("prepaid")) {
+            escalate(turn, "changed_during_pending_write");
+            return reply(turn, text(Key.HANDOFF, turn.language(), opsContact));
+        }
+        return reply(turn, text(Key.WRITE_PENDING, turn.language()));
+    }
+
+    private AgentReply optOutAndConfirm(Turn turn) {
+        optOut(turn);
+        return reply(turn, text(Key.OPTED_OUT, turn.language()));
+    }
+
+    /** Recorded locally first: we stop messaging even if the TMS write fails. */
+    private void optOut(Turn turn) {
+        turn.shipment.setOptedOut(true);
+        shipments.save(turn.shipment);
+        turn.conversation.setState(ConversationState.OPTED_OUT);
+        turn.conversation.setOutcome("opt_out");
+        turn.conversation.setPendingActionJson(null);
+        save(turn);
+        event(turn, "OPTED_OUT", TimelineActor.CUSTOMER, Map.of());
+        try {
+            tmsWrites.executeWrite(turn.conversation, PendingAction.of(WriteActionType.OPT_OUT).toCommand());
+        } catch (TmsException e) {
+            log.warn("TMS opt-out failed for conversation {}: status {}", turn.conversation.getId(), e.status());
+        }
+    }
+
+    private void escalate(Turn turn, String outcome) {
+        turn.conversation.setState(ConversationState.ESCALATED);
+        turn.conversation.setOutcome(outcome);
+        save(turn);
+        event(turn, "HANDED_TO_OPS", TimelineActor.SYSTEM, Map.of("outcome", outcome));
+    }
+
+    private Turn load(String conversationId) {
+        Conversation c = conversations.findById(conversationId)
+                .orElseThrow(() -> new IllegalArgumentException("Unknown conversation " + conversationId));
+        return new Turn(c, shipments.findById(c.getAwb()).orElseThrow());
+    }
+
+    private void save(Turn turn) {
+        turn.conversation = conversations.save(turn.conversation);
+    }
+
+    private void addUsage(Turn turn, LlmExtractorService.Extraction extraction) {
+        Conversation c = turn.conversation;
+        c.setInputTokens(c.getInputTokens() + extraction.promptTokens());
+        c.setOutputTokens(c.getOutputTokens() + extraction.completionTokens());
+        // Recomputed from the totals so per-turn rounding does not add up.
+        c.setEstimatedCostInr(costs.costInr(c.getInputTokens(), c.getOutputTokens()));
+        save(turn);
+    }
+
+    /** The model's own wording, unless it is blank or promises something. */
+    private String modelReply(Turn turn, AgentTurnOutput out, Key fallback) {
+        String reply = out.reply_text();
+        if (reply == null || reply.isBlank()) {
+            return text(fallback, turn.language());
+        }
+        return guardrails.containsForbiddenPromise(reply) ? guardrails.safeReply(turn.language()) : reply;
+    }
+
+    private AgentReply reply(Turn turn, String reply) {
+        saveMessage(turn, MessageSender.BOT, reply, pii.mask(reply, turn.shipment));
+        event(turn, "BOT_MSG", TimelineActor.BOT, Map.of("text", truncate(pii.mask(reply, turn.shipment))));
+        return new AgentReply(turn.conversation.getId(), turn.conversation.getState(), List.of(reply));
+    }
+
+    private static AgentReply silent(Turn turn) {
+        return new AgentReply(turn.conversation.getId(), turn.conversation.getState(), List.of());
+    }
+
+    private void saveMessage(Turn turn, MessageSender sender, String content, String masked) {
+        Message m = new Message();
+        m.setConversationId(turn.conversation.getId());
+        m.setSender(sender);
+        m.setContent(truncate(content));
+        m.setMaskedContent(truncate(masked));
+        messages.save(m);
+    }
+
+    private void event(Turn turn, String type, TimelineActor actor, Map<String, Object> detail) {
+        ShipmentTimeline e = new ShipmentTimeline();
+        e.setAwb(turn.conversation.getAwb());
+        e.setConversationId(turn.conversation.getId());
+        e.setEventType(type);
+        e.setActor(actor);
+        e.setDetailJson(json.writeValueAsString(detail));
+        timeline.save(e);
+    }
+
+    private static String truncate(String value) {
+        return value.length() <= MAX_MESSAGE_LENGTH ? value : value.substring(0, MAX_MESSAGE_LENGTH);
+    }
+
+    private static String language(String candidate, String fallback) {
+        String code = candidate == null ? "" : candidate.strip().toLowerCase(Locale.ROOT);
+        return LANGUAGES.contains(code) ? code : fallback;
+    }
+
+    private String opening(Turn turn) {
+        Shipment s = turn.shipment;
+        Key key = switch (s.getReasonCode()) {
+            case "CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED" -> Key.OPEN_SCHEDULE;
+            case "ADDRESS_ISSUE" -> Key.OPEN_ADDRESS;
+            case "CUSTOMER_REFUSED" -> Key.OPEN_REFUSED;
+            case "COD_NOT_READY" -> Key.OPEN_COD;
+            default -> Key.OPEN_OTHER;
+        };
+        return text(key, turn.language(), s.getBrand(), dateList());
+    }
+
+    private String dateList() {
+        return dates.nextValidDeliveryDates(3).stream()
+                .map(AgentOrchestrator::withWeekday)
+                .collect(Collectors.joining(", "));
+    }
+
+    private static String withWeekday(LocalDate date) {
+        return date + " (" + date.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.ENGLISH) + ")";
+    }
+
+    private String confirmQuestion(Turn turn, PendingAction action) {
+        String language = turn.language();
+        return switch (action.type()) {
+            case REATTEMPT -> text(Key.CONFIRM_REATTEMPT, language, action.date().toString(), slotName(action.slot(), language));
+            case ADDRESS_UPDATE -> text(
+                    Key.CONFIRM_ADDRESS,
+                    language,
+                    action.landmark() == null ? action.line1() : action.line1() + ", " + action.landmark(),
+                    action.pincode());
+            case PREPAID_CONVERSION -> text(Key.CONFIRM_PREPAID, language);
+            case RTO -> text(Key.CONFIRM_RTO, language);
+            case OPT_OUT -> text(Key.ASK_CHOICE, language);
+        };
+    }
+
+    private static String slotName(String slot, String language) {
+        return switch (language) {
+            case "hi" -> Map.of("morning", "सुबह", "afternoon", "दोपहर", "evening", "शाम").get(slot);
+            case "ta" -> Map.of("morning", "காலை", "afternoon", "மதியம்", "evening", "மாலை").get(slot);
+            default -> slot;
+        };
+    }
+
+    private static String text(Key key, String language, Object... args) {
+        String template = switch (language) {
+            case "hi" -> key.hi;
+            case "hinglish" -> key.hinglish;
+            case "ta" -> key.ta;
+            default -> key.en;
+        };
+        return template.formatted(args);
+    }
+
+    /** Fixed wording per language: en, hi, hinglish, ta. */
+    private enum Key {
+        OPEN_SCHEDULE(
+                "Hi, we couldn't deliver your %s order. Which day works for you: %s? Morning, afternoon or evening? Reply STOP to opt out.",
+                "नमस्ते, हम आपका %s ऑर्डर डिलीवर नहीं कर पाए। कौन सा दिन ठीक रहेगा: %s? सुबह, दोपहर या शाम? संदेश बंद करने के लिए STOP भेजें।",
+                "Hi, aapka %s order deliver nahi ho paya. Kaunsa din theek rahega: %s? Morning, afternoon ya evening? Messages band karne ke liye STOP bhejein.",
+                "வணக்கம், உங்கள் %s ஆர்டரை டெலிவரி செய்ய முடியவில்லை. எந்த நாள் வசதி: %s? காலை, மதியம் அல்லது மாலை? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
+        OPEN_ADDRESS(
+                "Hi, we couldn't find the address for your %s order. Please send the full address with a landmark and 6-digit pincode. Reply STOP to opt out.",
+                "नमस्ते, आपके %s ऑर्डर का पता नहीं मिल पाया। कृपया पूरा पता, लैंडमार्क और 6 अंकों का पिनकोड भेजें। संदेश बंद करने के लिए STOP भेजें।",
+                "Hi, aapke %s order ka address nahi mil paya. Please pura address, landmark aur 6-digit pincode bhejein. Messages band karne ke liye STOP bhejein.",
+                "வணக்கம், உங்கள் %s ஆர்டரின் முகவரியைக் கண்டுபிடிக்க முடியவில்லை. முழு முகவரி, அடையாளக் குறி மற்றும் 6 இலக்க பின்கோடை அனுப்பவும். செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
+        OPEN_REFUSED(
+                "Hi, your %s order was marked as refused. Would you like another delivery attempt, or should we return it? Reply STOP to opt out.",
+                "नमस्ते, आपका %s ऑर्डर अस्वीकार दर्ज हुआ है। दोबारा डिलीवरी चाहिए या वापस भेज दें? संदेश बंद करने के लिए STOP भेजें।",
+                "Hi, aapka %s order refused mark hua hai. Dobara delivery chahiye ya return kar dein? Messages band karne ke liye STOP bhejein.",
+                "வணக்கம், உங்கள் %s ஆர்டர் மறுக்கப்பட்டதாகப் பதிவாகியுள்ளது. மீண்டும் டெலிவரி வேண்டுமா, அல்லது திருப்பி அனுப்பலாமா? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
+        OPEN_COD(
+                "Hi, your %s order couldn't be delivered because the cash wasn't ready. Would you like to pay online, or pick another day? Reply STOP to opt out.",
+                "नमस्ते, नकद तैयार न होने से आपका %s ऑर्डर डिलीवर नहीं हो पाया। ऑनलाइन भुगतान करेंगे या कोई और दिन चुनेंगे? संदेश बंद करने के लिए STOP भेजें।",
+                "Hi, cash ready nahi hone se aapka %s order deliver nahi hua. Online pay karenge ya koi aur din? Messages band karne ke liye STOP bhejein.",
+                "வணக்கம், பணம் தயாராக இல்லாததால் உங்கள் %s ஆர்டர் டெலிவரி ஆகவில்லை. ஆன்லைனில் செலுத்துகிறீர்களா, அல்லது வேறு நாள் வேண்டுமா? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
+        OPEN_OTHER(
+                "Hi, we couldn't deliver your %s order. Would you like another delivery attempt, or should we return it? Reply STOP to opt out.",
+                "नमस्ते, हम आपका %s ऑर्डर डिलीवर नहीं कर पाए। दोबारा डिलीवरी चाहिए या वापस भेज दें? संदेश बंद करने के लिए STOP भेजें।",
+                "Hi, aapka %s order deliver nahi ho paya. Dobara delivery chahiye ya return kar dein? Messages band karne ke liye STOP bhejein.",
+                "வணக்கம், உங்கள் %s ஆர்டரை டெலிவரி செய்ய முடியவில்லை. மீண்டும் டெலிவரி வேண்டுமா, அல்லது திருப்பி அனுப்பலாமா? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
+        ASK_DATE(
+                "We can deliver within the next 3 days, except Sunday. Which works: %s? Morning, afternoon or evening?",
+                "हम अगले 3 दिनों में डिलीवरी कर सकते हैं, रविवार को छोड़कर। कौन सा ठीक है: %s? सुबह, दोपहर या शाम?",
+                "Hum agle 3 din mein delivery kar sakte hain, Sunday chhodkar. Kaunsa theek hai: %s? Morning, afternoon ya evening?",
+                "அடுத்த 3 நாட்களுக்குள் டெலிவரி செய்யலாம், ஞாயிறு தவிர. எது வசதி: %s? காலை, மதியம் அல்லது மாலை?"),
+        ASK_SLOT(
+                "What time on %s suits you: morning, afternoon or evening?",
+                "%s को किस समय: सुबह, दोपहर या शाम?",
+                "%s ko kis time: morning, afternoon ya evening?",
+                "%s அன்று எந்த நேரம்: காலை, மதியம் அல்லது மாலை?"),
+        SUNDAY(
+                "Sorry, Sunday deliveries aren't available. Would Monday %s (%s) work instead?",
+                "माफ़ कीजिए, रविवार को डिलीवरी नहीं होती। क्या सोमवार %s (%s) ठीक रहेगा?",
+                "Sorry, Sunday ko delivery nahi hoti. Kya Monday %s (%s) theek rahega?",
+                "மன்னிக்கவும், ஞாயிறு டெலிவரி இல்லை. திங்கள் %s (%s) சரியாக இருக்குமா?"),
+        SUNDAY_ASK_SLOT(
+                "Sorry, Sunday deliveries aren't available. For Monday %s, morning, afternoon or evening?",
+                "माफ़ कीजिए, रविवार को डिलीवरी नहीं होती। सोमवार %s को सुबह, दोपहर या शाम?",
+                "Sorry, Sunday ko delivery nahi hoti. Monday %s ko morning, afternoon ya evening?",
+                "மன்னிக்கவும், ஞாயிறு டெலிவரி இல்லை. திங்கள் %s அன்று காலை, மதியம் அல்லது மாலை?"),
+        BAD_PINCODE(
+                "We can't deliver to that pincode. Please send a valid 6-digit pincode with your address.",
+                "इस पिनकोड पर डिलीवरी नहीं हो सकती। कृपया पते के साथ सही 6 अंकों का पिनकोड भेजें।",
+                "Is pincode par delivery nahi ho sakti. Please address ke saath sahi 6-digit pincode bhejein.",
+                "இந்த பின்கோடுக்கு டெலிவரி செய்ய முடியாது. முகவரியுடன் சரியான 6 இலக்க பின்கோடை அனுப்பவும்."),
+        PINCODE_UNCHECKED(
+                "We couldn't check that pincode just now. Please send your address again in a few minutes.",
+                "अभी पिनकोड की जाँच नहीं हो पाई। कृपया कुछ मिनट बाद पता दोबारा भेजें।",
+                "Abhi pincode check nahi ho paya. Please kuch minute baad address dobara bhejein.",
+                "இப்போது பின்கோடைச் சரிபார்க்க முடியவில்லை. சில நிமிடங்களில் முகவரியை மீண்டும் அனுப்பவும்."),
+        CONFIRM_REATTEMPT(
+                "Shall we re-attempt delivery on %s (%s)? Reply yes or no.",
+                "क्या हम %s (%s) को दोबारा डिलीवरी करें? हाँ या नहीं में जवाब दें।",
+                "Kya hum %s (%s) ko dobara delivery karein? Haan ya nahi reply karein.",
+                "%s (%s) அன்று மீண்டும் டெலிவரி செய்யலாமா? ஆம் அல்லது இல்லை எனப் பதிலளிக்கவும்."),
+        CONFIRM_ADDRESS(
+                "Shall we update your address to: %s, pincode %s? Reply yes or no.",
+                "क्या हम आपका पता यह कर दें: %s, पिनकोड %s? हाँ या नहीं में जवाब दें।",
+                "Kya hum aapka address yeh kar dein: %s, pincode %s? Haan ya nahi reply karein.",
+                "உங்கள் முகவரியை இவ்வாறு மாற்றலாமா: %s, பின்கோடு %s? ஆம் அல்லது இல்லை எனப் பதிலளிக்கவும்."),
+        CONFIRM_PREPAID(
+                "Shall we switch your order to online payment and send you a payment link? Reply yes or no.",
+                "क्या हम आपका ऑर्डर ऑनलाइन भुगतान में बदलकर पेमेंट लिंक भेजें? हाँ या नहीं में जवाब दें।",
+                "Kya hum order ko online payment mein badal kar payment link bhejein? Haan ya nahi reply karein.",
+                "ஆர்டரை ஆன்லைன் கட்டணமாக மாற்றி கட்டண இணைப்பை அனுப்பலாமா? ஆம் அல்லது இல்லை எனப் பதிலளிக்கவும்."),
+        CONFIRM_RTO(
+                "Shall we cancel delivery and return the parcel? Reply yes or no.",
+                "क्या हम डिलीवरी रद्द करके पार्सल वापस भेज दें? हाँ या नहीं में जवाब दें।",
+                "Kya hum delivery cancel karke parcel return kar dein? Haan ya nahi reply karein.",
+                "டெலிவரியை ரத்து செய்து பார்சலைத் திருப்பி அனுப்பலாமா? ஆம் அல்லது இல்லை எனப் பதிலளிக்கவும்."),
+        DONE_REATTEMPT(
+                "Done. We'll re-attempt delivery on %s (%s).",
+                "हो गया। हम %s (%s) को दोबारा डिलीवरी करेंगे।",
+                "Ho gaya. Hum %s (%s) ko dobara delivery karenge.",
+                "சரி. %s (%s) அன்று மீண்டும் டெலிவரி செய்வோம்."),
+        DONE_ADDRESS(
+                "Done. Your address has been updated.",
+                "हो गया। आपका पता अपडेट कर दिया गया है।",
+                "Ho gaya. Aapka address update ho gaya hai.",
+                "சரி. உங்கள் முகவரி புதுப்பிக்கப்பட்டது."),
+        DONE_PREPAID(
+                "Please pay using this link: %s",
+                "कृपया इस लिंक से भुगतान करें: %s",
+                "Please is link se payment karein: %s",
+                "இந்த இணைப்பில் பணம் செலுத்தவும்: %s"),
+        DONE_RTO(
+                "Done. The parcel will be returned.",
+                "हो गया। पार्सल वापस भेज दिया जाएगा।",
+                "Ho gaya. Parcel return kar diya jayega.",
+                "சரி. பார்சல் திருப்பி அனுப்பப்படும்."),
+        ASK_CHOICE(
+                "What would you like: another delivery attempt, a new address, online payment, or a return?",
+                "आप क्या चाहेंगे: दोबारा डिलीवरी, नया पता, ऑनलाइन भुगतान या वापसी?",
+                "Aap kya chahenge: dobara delivery, naya address, online payment ya return?",
+                "எது வேண்டும்: மீண்டும் டெலிவரி, புதிய முகவரி, ஆன்லைன் கட்டணம் அல்லது திருப்பி அனுப்புதல்?"),
+        ABUSE(
+                "I'm sorry for the trouble. For any help, please contact %s.",
+                "असुविधा के लिए खेद है। मदद के लिए कृपया %s से संपर्क करें।",
+                "Pareshani ke liye sorry. Help ke liye please %s se contact karein.",
+                "சிரமத்திற்கு வருந்துகிறோம். உதவிக்கு %s-ஐத் தொடர்பு கொள்ளவும்."),
+        OFF_TOPIC(
+                "I can only help with this delivery. Would you like another attempt, or a return?",
+                "मैं केवल इस डिलीवरी में मदद कर सकता हूँ। दोबारा डिलीवरी चाहिए या वापसी?",
+                "Main sirf is delivery mein help kar sakta hoon. Dobara delivery chahiye ya return?",
+                "இந்த டெலிவரி பற்றி மட்டுமே உதவ முடியும். மீண்டும் டெலிவரி வேண்டுமா, அல்லது திருப்பி அனுப்பலாமா?"),
+        UNCLEAR(
+                "Sorry, I didn't understand. Would you like another delivery attempt, a new address, online payment, or a return?",
+                "माफ़ कीजिए, मैं समझ नहीं पाया। दोबारा डिलीवरी, नया पता, ऑनलाइन भुगतान या वापसी?",
+                "Sorry, samajh nahi aaya. Dobara delivery, naya address, online payment ya return?",
+                "மன்னிக்கவும், புரியவில்லை. மீண்டும் டெலிவரி, புதிய முகவரி, ஆன்லைன் கட்டணம் அல்லது திருப்பி அனுப்புதல்?"),
+        OPTED_OUT(
+                "Understood. We won't message you again.",
+                "ठीक है। अब हम आपको संदेश नहीं भेजेंगे।",
+                "Theek hai. Ab hum aapko message nahi bhejenge.",
+                "சரி. இனி உங்களுக்குச் செய்தி அனுப்ப மாட்டோம்."),
+        REMINDER(
+                "A quick reminder: your %s order is still waiting. Please reply so we can arrange it.",
+                "याद दिला दें: आपका %s ऑर्डर अभी रुका हुआ है। कृपया जवाब दें ताकि हम व्यवस्था कर सकें।",
+                "Reminder: aapka %s order abhi pending hai. Please reply karein taaki hum arrange kar sakein.",
+                "நினைவூட்டல்: உங்கள் %s ஆர்டர் காத்திருக்கிறது. ஏற்பாடு செய்ய பதிலளிக்கவும்."),
+        WRITE_PENDING(
+                "We've noted your request and it is still being processed.",
+                "आपका अनुरोध दर्ज है और अभी प्रक्रिया में है।",
+                "Aapki request note ho gayi hai, abhi process ho rahi hai.",
+                "உங்கள் கோரிக்கை பதிவு செய்யப்பட்டது; இன்னும் செயல்பாட்டில் உள்ளது."),
+        HANDOFF(
+                "I've passed this to our team. You can also contact %s.",
+                "मैंने यह हमारी टीम को भेज दिया है। आप %s से भी संपर्क कर सकते हैं।",
+                "Maine yeh hamari team ko bhej diya hai. Aap %s se bhi contact kar sakte hain.",
+                "இதை எங்கள் குழுவிடம் அனுப்பியுள்ளேன். %s-ஐயும் தொடர்பு கொள்ளலாம்."),
+        ALREADY_DONE(
+                "This request is already complete. For changes, please contact our support team.",
+                "यह अनुरोध पूरा हो चुका है। बदलाव के लिए कृपया हमारी सहायता टीम से संपर्क करें।",
+                "Yeh request complete ho chuki hai. Changes ke liye please support team se contact karein.",
+                "இந்தக் கோரிக்கை முடிந்துவிட்டது. மாற்றங்களுக்கு எங்கள் உதவிக் குழுவைத் தொடர்பு கொள்ளவும்.");
+
+        final String en;
+        final String hi;
+        final String hinglish;
+        final String ta;
+
+        Key(String en, String hi, String hinglish, String ta) {
+            this.en = en;
+            this.hi = hi;
+            this.hinglish = hinglish;
+            this.ta = ta;
+        }
+    }
+}
