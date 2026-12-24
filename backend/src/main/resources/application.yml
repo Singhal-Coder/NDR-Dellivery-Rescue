@@ -8,6 +8,13 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        type:
+          preferred_instant_jdbc_type: TIMESTAMP
+        jdbc:
+          time_zone: UTC
   ai:
     model:
       chat: google-genai
@@ -15,9 +22,8 @@ spring:
       genai:
         api-key: ${GEMINI_API_KEY}
         chat:
-          options:
-            model: ${GEMINI_MODEL:gemini-3.1-flash-lite}
-            temperature: 0.1
+          model: ${GEMINI_MODEL:gemini-3.1-flash-lite}
+          temperature: 0.1
 
 app:
   tms:

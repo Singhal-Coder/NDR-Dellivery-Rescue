@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "defaultMode": "default",
+    "allow": [
+      "Bash(mvn *)",
+      "Bash(npm run *)"
+    ],
+    "ask": [
+      "Bash(rm *)",
+      "Bash(rmdir *)",
+      "Bash(git reset *)",
+      "Bash(git checkout -- *)",
+      "Bash(git push *)",
+      "Read(./.env)"
+    ]
+  }
+}

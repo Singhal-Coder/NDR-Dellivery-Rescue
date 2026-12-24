@@ -1,4 +1,4 @@
-package com.dellivery.ndr_rescue;
+package com.dellivery.ndr;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
