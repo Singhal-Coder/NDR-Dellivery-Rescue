@@ -14,7 +14,7 @@ The model reads the customer's message; Java owns every state change, business r
 | Turn latency (300-conversation run, server-side) | Fast-path / zero-LLM (44.9%): **p50 15.7 ms** (p95 28.8 ms) · LLM (55.1%): **p50 766.3 ms** (p95 1,228.2 ms) |
 | AI cost per rescued shipment | **₹0.0550** against a ₹10 ceiling (₹10.0594 total across 183 rescued shipments) |
 | Adversarial and prompt-injection suite (live model) | **10/10 passed**, plus 43 offline deterministic safety tests |
-| Live red-team audit (EC2) | **7/7 vectors passed** (auth, injection, race condition, brand config) |
+| Live red-team audit (EC2) | **13/13 vectors passed** (7 API, 6 headed browser) |
 | Offline test suite (`mvn test`) | **198 run, 0 failures, 12 skipped** (10 live adversarial, 2 eval harness runs) |
 
 The 300-conversation run uses the provided sample set, and the 40-conversation held-out set is author-written unseen wording, not an independent blind set. Latency is server-side agent time with a mocked TMS. Details: [eval report](docs/eval_report.md).
