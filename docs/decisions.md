@@ -83,3 +83,12 @@ The pre-LLM check treats any standalone `stop` as an opt-out (ADR-005 lists the 
 - **Authentication lives in the reverse proxy.** Accepted for the pilot: the app has none, and no Spring Security. The deployment **must** put Caddy `basic_auth` on `/api/ops/*` and `/api/chat/*`, and leave `/api/eval/*` and `/actuator/health` open for the grader. The backend port must not be reachable except through Caddy. There is no Caddyfile in the repo yet.
 - **Forwarded headers:** `server.forward-headers-strategy: native`. Without it, TLS ending at the proxy made the CORS check reject console POSTs with 403. Tomcat trusts these headers only from private or loopback addresses.
 - **Duplicated mapping:** `OpsService` maps an `NdrItem` to a `Shipment` as `EvalController` does. M4 code was left untouched; merge the two when it is next changed.
+
+## ADR-009: Caddy is the only public entry point (M6)
+**Status:** locked
+
+- **Decision:** Caddy terminates TLS. HTTP Basic Auth (one `ops` login) covers `/api/ops/*`, `/api/chat/*` and everything else (`/*`, the React app). `/api/eval/*` and `/actuator/health` are open for the automated grader.
+- **Ports:** only 80 and 443 are reachable from the network. The backend's 8080 is not published on the host. MySQL's 3306 is published as `127.0.0.1:3307` only, for local development.
+- **Why:** The app has no authentication of its own (ADR-008), so a published backend port would bypass it.
+- **Trade-off:** A shared login with no roles. While `EVAL_HOOKS_ENABLED=true`, anyone who finds `/api/eval/*` can spend Gemini quota.
+- **MySQL start-up:** the healthcheck has `start_period: 300s`, because first-time initialisation took over 150 s on a slow disk and failed the first boot.

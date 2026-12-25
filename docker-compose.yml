@@ -1,20 +1,58 @@
+name: dellivery-ndr-rescue
+
 services:
   mysql:
     image: mysql:8.0
-    container_name: dellivery-mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_ROOT_PASSWORD: ${DB_PASS:-root}   # applied only when the volume is first created
       MYSQL_DATABASE: dellivery_ndr
     ports:
-      - "3307:3306"
+      - "127.0.0.1:${MYSQL_HOST_PORT:-3307}:3306"   # loopback only, for local development
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot"]
+      # TCP, so the temporary server MySQL runs during first-time setup does not count as healthy.
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\""]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 30
+      start_period: 300s   # first-time initialisation can take minutes on a slow disk
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    environment:   # these override .env
+      DB_URL: jdbc:mysql://mysql:3306/dellivery_ndr?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      DB_USER: root
+      DB_PASS: ${DB_PASS:-root}
+      EVAL_HOOKS_ENABLED: ${EVAL_HOOKS_ENABLED:-true}
+      POLLER_ENABLED: ${POLLER_ENABLED:-false}
+    # No "ports": the backend is reachable only through Caddy.
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  caddy:
+    build: ./frontend   # Caddy with the compiled SPA in /srv
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-localhost}
+      OPS_USER: ${OPS_USER:-ops}
+      OPS_PASS_HASH: ${OPS_PASS_HASH}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data       # certificates; keep, or Let's Encrypt rate limits apply
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
 
 volumes:
   mysql_data:
+  caddy_data:
+  caddy_config:

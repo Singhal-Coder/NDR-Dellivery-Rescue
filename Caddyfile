@@ -1,0 +1,30 @@
+# The only public entry point. The app has no authentication of its own, so it all lives here.
+# APP_DOMAIN=localhost uses Caddy's self-signed CA; a public hostname gets a Let's Encrypt certificate.
+{$APP_DOMAIN:localhost} {
+	encode zstd gzip
+
+	# Open: the automated grader calls these without credentials.
+	@open path /api/eval/* /actuator/health
+	handle @open {
+		reverse_proxy backend:8080
+	}
+
+	# Ops console and customer simulator APIs: customer data.
+	@protected path /api/ops/* /api/chat/*
+	handle @protected {
+		basic_auth {
+			{$OPS_USER:ops} {$OPS_PASS_HASH}
+		}
+		reverse_proxy backend:8080
+	}
+
+	# React SPA.
+	handle {
+		basic_auth {
+			{$OPS_USER:ops} {$OPS_PASS_HASH}
+		}
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
