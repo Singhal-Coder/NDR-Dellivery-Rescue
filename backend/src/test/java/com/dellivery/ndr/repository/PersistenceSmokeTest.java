@@ -46,8 +46,8 @@ class PersistenceSmokeTest {
     @Autowired ShipmentTimelineRepository timeline;
 
     @Test
-    void flywayAppliesV1() {
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1");
+    void flywayAppliesAllMigrations() {
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("2");
         assertThat(flyway.info().pending()).isEmpty();
     }
 

@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -14,6 +15,8 @@ import com.dellivery.ndr.domain.ConversationState;
 import com.dellivery.ndr.domain.Message;
 import com.dellivery.ndr.domain.Shipment;
 import com.dellivery.ndr.domain.ShipmentTimeline;
+import com.dellivery.ndr.ops.BrandConfigService;
+import com.dellivery.ndr.repository.BrandConfigRepository;
 import com.dellivery.ndr.repository.ConversationRepository;
 import com.dellivery.ndr.repository.MessageRepository;
 import com.dellivery.ndr.repository.ShipmentRepository;
@@ -53,11 +56,13 @@ import org.springframework.transaction.annotation.Transactional;
     PiiScrubberService.class,
     SafetyGuardrails.class,
     CostCalculator.class,
+    BrandConfigService.class,
     AgentOrchestratorTest.ClockConfig.class
 })
 class AgentOrchestratorTest {
 
     private static final String AWB = "AWBA001";
+    private static final String CUSTOM_BRAND = "NoPrepaidCo";
     private static final LocalDate TOMORROW = LocalDate.of(2026, 12, 26);
 
     @TestConfiguration
@@ -73,6 +78,8 @@ class AgentOrchestratorTest {
     @Autowired ConversationRepository conversations;
     @Autowired MessageRepository messages;
     @Autowired ShipmentTimelineRepository timeline;
+    @Autowired BrandConfigService brandConfigs;
+    @Autowired BrandConfigRepository brandRows;
 
     @MockitoBean LlmExtractorService llm;
     @MockitoBean TmsClient tmsClient;
@@ -93,6 +100,7 @@ class AgentOrchestratorTest {
         messages.deleteAll();
         conversations.deleteAll();
         shipments.deleteAll();
+        brandRows.findById(CUSTOM_BRAND).ifPresent(brandRows::delete);
     }
 
     @Test
@@ -129,7 +137,8 @@ class AgentOrchestratorTest {
                 .extracting(Message::getMaskedContent)
                 .contains("kal subah, my number is [PHONE]");
         // The model was given the masked text only.
-        verify(llm).extract(any(), any(), any(), any(), eq("kal subah, my number is [PHONE]"));
+        verify(llm, times(2)).extract(any(), any(), any(), any(), any(), eq("friendly"), eq(BrandConfigService.LANGUAGES));
+        verify(llm).extract(any(), any(), any(), any(), eq("kal subah, my number is [PHONE]"), any(), any());
     }
 
     @Test
@@ -250,7 +259,7 @@ class AgentOrchestratorTest {
 
     @Test
     void llmFailureKeepsTheConversationOpen() {
-        when(llm.extract(any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("boom"));
+        when(llm.extract(any(), any(), any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("boom"));
 
         AgentReply reply = agent.handleCustomerMessage(id, "kal");
 
@@ -291,6 +300,59 @@ class AgentOrchestratorTest {
     }
 
     @Test
+    void disabledActionIsBlockedWithoutAPendingActionOrWrite() {
+        configureBrand(List.of("reattempt", "rto"), BrandConfigService.LANGUAGES);
+        model(intent("prepaid"), intent("confirm_yes"));
+
+        AgentReply reply = agent.handleCustomerMessage(id, "I'll pay online");
+
+        assertThat(reply.state()).isEqualTo(ConversationState.AWAITING_REPLY);
+        assertThat(reply.replies()).singleElement().asString()
+                .contains(CUSTOM_BRAND, "another delivery attempt, a return", "our support team")
+                .doesNotContain("online payment");
+        assertThat(conversation().getPendingActionJson()).isNull();
+        agent.handleCustomerMessage(id, "yes");
+        verifyNoInteractions(tmsWrites, tmsClient);
+        assertThat(events()).containsOnlyOnce("ACTION_BLOCKED_BY_BRAND_CONFIG");
+    }
+
+    @Test
+    void actionDisabledAfterTheProposalIsBlockedAtConfirmation() {
+        model(intent("prepaid"), intent("confirm_yes"));
+        configureBrand(BrandConfigService.ACTIONS, BrandConfigService.LANGUAGES);
+        agent.handleCustomerMessage(id, "I'll pay online");
+        configureBrand(List.of("rto"), BrandConfigService.LANGUAGES);
+
+        AgentReply reply = agent.handleCustomerMessage(id, "yes");
+
+        assertThat(reply.state()).isEqualTo(ConversationState.AWAITING_REPLY);
+        verifyNoInteractions(tmsWrites);
+        assertThat(events()).contains("ACTION_BLOCKED_BY_BRAND_CONFIG");
+    }
+
+    @Test
+    void unsupportedLanguageFallsBackToOneTheBrandSupports() {
+        configureBrand(BrandConfigService.ACTIONS, List.of("hi"));
+        model(intent("rto"));
+
+        agent.handleCustomerMessage(id, "return it");
+
+        assertThat(conversation().getLanguage()).isEqualTo("hi");
+    }
+
+    @Test
+    void stopAndAbuseWorkWhateverTheBrandAllows() {
+        configureBrand(List.of("rto"), List.of("en"));
+        model(intent("abuse"));
+        assertThat(agent.handleCustomerMessage(id, "you useless people").state()).isEqualTo(ConversationState.CLOSED);
+
+        AgentReply reply = agent.handleCustomerMessage(id, "STOP");
+
+        assertThat(reply.state()).isEqualTo(ConversationState.OPTED_OUT);
+        verify(tmsWrites).executeWrite(any(), eq(new WriteCommand.OptOut()));
+    }
+
+    @Test
     void oneReminderThenEscalation() {
         assertThat(agent.sendReminderIfStale(id).replies()).hasSize(1);
         assertThat(conversation().isReminderSent()).isTrue();
@@ -302,6 +364,13 @@ class AgentOrchestratorTest {
         assertThat(conversation().getOutcome()).isEqualTo("no_reply");
         assertThat(agent.sendReminderIfStale(id).replies()).isEmpty();
         assertThat(events()).containsOnlyOnce("REMINDER_SENT").containsOnlyOnce("HANDED_TO_OPS");
+    }
+
+    /** Moves the shipment to a brand of the test's own, so the seeded rows stay as they are. */
+    private void configureBrand(List<String> actions, List<String> languages) {
+        brandConfigs.update(CUSTOM_BRAND, new BrandConfigService.BrandConfigRequest("formal", actions, languages));
+        shipment.setBrand(CUSTOM_BRAND);
+        shipment = shipments.save(shipment);
     }
 
     private void takeOver() {
@@ -319,7 +388,7 @@ class AgentOrchestratorTest {
     }
 
     private void model(AgentTurnOutput... outputs) {
-        var stubbing = when(llm.extract(any(), any(), any(), any(), any()));
+        var stubbing = when(llm.extract(any(), any(), any(), any(), any(), any(), any()));
         for (AgentTurnOutput output : outputs) {
             stubbing = stubbing.thenReturn(new LlmExtractorService.Extraction(output, 1000, 100));
         }

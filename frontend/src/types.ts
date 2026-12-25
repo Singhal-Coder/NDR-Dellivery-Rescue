@@ -90,3 +90,17 @@ export interface Filters {
   takeover: string
   q: string
 }
+
+export const TONES = ['friendly', 'formal', 'concise'] as const
+export const ACTIONS = ['reattempt', 'address_update', 'prepaid', 'rto'] as const
+export const LANGUAGES = ['en', 'hi', 'hinglish', 'ta'] as const
+
+export type Tone = (typeof TONES)[number]
+
+export interface BrandConfig {
+  brand: string
+  tone: Tone
+  allowed_actions: (typeof ACTIONS)[number][]
+  languages: (typeof LANGUAGES)[number][]
+  updated_at: string | null
+}

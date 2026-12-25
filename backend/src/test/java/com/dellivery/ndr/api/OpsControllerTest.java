@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -83,6 +84,60 @@ class OpsControllerTest {
         messages.deleteAll();
         conversations.deleteAll();
         shipments.deleteAll();
+        jdbc.update("DELETE FROM brand_configs WHERE brand = 'NewCo'");
+    }
+
+    @Test
+    void brandsAreListedAndUpdated() throws Exception {
+        mvc.perform(get("/api/ops/brands"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(6))
+                .andExpect(jsonPath("$[?(@.brand == 'boAt')].tone").value("concise"))
+                .andExpect(jsonPath("$[0].allowed_actions.length()").value(4))
+                .andExpect(jsonPath("$[0].languages.length()").value(4))
+                .andExpect(jsonPath("$[0].updated_at").isString());
+
+        putBrand("""
+                {"tone":"formal","allowed_actions":["rto","reattempt","rto"],"languages":["ta","en"]}""")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.brand").value("NewCo"))
+                .andExpect(jsonPath("$.tone").value("formal"))
+                .andExpect(jsonPath("$.allowed_actions[0]").value("reattempt"))
+                .andExpect(jsonPath("$.allowed_actions.length()").value(2))
+                .andExpect(jsonPath("$.languages[0]").value("en"))
+                .andExpect(jsonPath("$.updated_at").isString());
+        mvc.perform(get("/api/ops/brands")).andExpect(jsonPath("$.length()").value(7));
+    }
+
+    @Test
+    void invalidBrandConfigIsRejected() throws Exception {
+        for (String body : List.of(
+                """
+                {"tone":"rude","allowed_actions":["rto"],"languages":["en"]}""",
+                """
+                {"tone":"formal","allowed_actions":[],"languages":["en"]}""",
+                """
+                {"tone":"formal","allowed_actions":["refund"],"languages":["en"]}""",
+                """
+                {"tone":"formal","allowed_actions":["rto"],"languages":[]}""",
+                """
+                {"tone":"formal","allowed_actions":["rto"]}""")) {
+            putBrand(body).andExpect(status().isBadRequest());
+        }
+        mvc.perform(get("/api/ops/brands")).andExpect(jsonPath("$.length()").value(6));
+    }
+
+    @Test
+    void devServerMayPutBrandConfig() throws Exception {
+        mvc.perform(options("/api/ops/brands/Plum")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "PUT"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"));
+    }
+
+    private ResultActions putBrand(String body) throws Exception {
+        return mvc.perform(put("/api/ops/brands/NewCo").contentType(MediaType.APPLICATION_JSON).content(body));
     }
 
     @Test

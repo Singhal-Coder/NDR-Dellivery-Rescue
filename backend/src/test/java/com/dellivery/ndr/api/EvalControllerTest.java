@@ -174,7 +174,7 @@ class EvalControllerTest {
     }
 
     private void model(String... intents) {
-        var stubbing = when(llm.extract(any(), any(), any(), any(), any()));
+        var stubbing = when(llm.extract(any(), any(), any(), any(), any(), any(), any()));
         for (String intent : intents) {
             stubbing = stubbing.thenReturn(new LlmExtractorService.Extraction(
                     new AgentTurnOutput(intent, "en", null, null, "ok"), 1000, 100));

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ConversationDetail, ConversationSummary, Filters, Metrics } from './types'
+import type { BrandConfig, ConversationDetail, ConversationSummary, Filters, Metrics } from './types'
 
 const ERRORS: Record<number, string> = {
   400: 'The request was not valid.',
@@ -8,12 +8,12 @@ const ERRORS: Record<number, string> = {
   502: 'The TMS could not be reached.',
 }
 
-async function request<T>(path: string, body?: unknown): Promise<T> {
+async function request<T>(path: string, body?: unknown, method = 'POST'): Promise<T> {
   const response = await fetch(
     path,
     body === undefined
       ? undefined
-      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+      : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
   )
   if (!response.ok) {
     throw new Error(ERRORS[response.status] ?? `Request failed (${response.status}). Is the backend running?`)
@@ -33,6 +33,9 @@ export const api = {
     request<ConversationDetail>(`${conversation(id)}/takeover`, { takeover }),
   opsReply: (id: string, text: string) => request<ConversationDetail>(`${conversation(id)}/reply`, { text }),
   metrics: () => request<Metrics>('/api/ops/metrics'),
+  brands: () => request<BrandConfig[]>('/api/ops/brands'),
+  saveBrand: ({ brand, tone, allowed_actions, languages }: BrandConfig) =>
+    request<BrandConfig>(`/api/ops/brands/${encodeURIComponent(brand)}`, { tone, allowed_actions, languages }, 'PUT'),
   startChat: (awb: string) => request<ConversationDetail>('/api/chat/start', { awb }),
   customerMessage: (id: string, text: string) =>
     request<ConversationDetail>(`/api/chat/${encodeURIComponent(id)}/messages`, { text }),

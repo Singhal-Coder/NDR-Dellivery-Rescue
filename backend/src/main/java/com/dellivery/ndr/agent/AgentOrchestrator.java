@@ -8,6 +8,8 @@ import com.dellivery.ndr.domain.Shipment;
 import com.dellivery.ndr.domain.ShipmentTimeline;
 import com.dellivery.ndr.domain.TimelineActor;
 import com.dellivery.ndr.domain.WriteActionType;
+import com.dellivery.ndr.ops.BrandConfigService;
+import com.dellivery.ndr.ops.BrandConfigService.BrandConfigDto;
 import com.dellivery.ndr.repository.ConversationRepository;
 import com.dellivery.ndr.repository.MessageRepository;
 import com.dellivery.ndr.repository.ShipmentRepository;
@@ -17,6 +19,7 @@ import com.dellivery.ndr.tms.TmsClient;
 import com.dellivery.ndr.tms.TmsException;
 import com.dellivery.ndr.tms.TmsWriteResponse;
 import com.dellivery.ndr.tms.TmsWriteService;
+import com.dellivery.ndr.tms.WriteCommand;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.TextStyle;
@@ -61,6 +64,7 @@ public class AgentOrchestrator {
     private final SafetyGuardrails guardrails;
     private final IstDateValidator dates;
     private final CostCalculator costs;
+    private final BrandConfigService brandConfigs;
     private final String opsContact;
     private final JsonMapper json = JsonMapper.builder().build();
 
@@ -76,6 +80,7 @@ public class AgentOrchestrator {
             SafetyGuardrails guardrails,
             IstDateValidator dates,
             CostCalculator costs,
+            BrandConfigService brandConfigs,
             @Value("${app.agent.ops-contact:our support team}") String opsContact) {
         this.conversations = conversations;
         this.messages = messages;
@@ -88,6 +93,7 @@ public class AgentOrchestrator {
         this.guardrails = guardrails;
         this.dates = dates;
         this.costs = costs;
+        this.brandConfigs = brandConfigs;
         this.opsContact = opsContact;
     }
 
@@ -95,10 +101,12 @@ public class AgentOrchestrator {
     private static final class Turn {
         Conversation conversation;
         final Shipment shipment;
+        final BrandConfigDto brand;
 
-        Turn(Conversation conversation, Shipment shipment) {
+        Turn(Conversation conversation, Shipment shipment, BrandConfigDto brand) {
             this.conversation = conversation;
             this.shipment = shipment;
+            this.brand = brand;
         }
 
         String language() {
@@ -115,8 +123,9 @@ public class AgentOrchestrator {
         c.setAwb(shipment.getAwb());
         c.setTmsApiKey(tmsApiKey);
         c.setState(ConversationState.AWAITING_REPLY);
-        c.setLanguage(language(shipment.getPreferredLanguage(), "en"));
-        Turn turn = new Turn(conversations.save(c), shipment);
+        BrandConfigDto brand = brandConfigs.getForBrand(shipment.getBrand());
+        c.setLanguage(supported(language(shipment.getPreferredLanguage(), "en"), brand));
+        Turn turn = new Turn(conversations.save(c), shipment, brand);
         event(turn, "AGENT_STARTED", TimelineActor.BOT, Map.of("reason_code", shipment.getReasonCode()));
         return reply(turn, opening(turn));
     }
@@ -156,7 +165,13 @@ public class AgentOrchestrator {
         AgentTurnOutput out;
         try {
             LlmExtractorService.Extraction extraction = llm.extract(
-                    history, c.getState(), c.getPendingActionJson(), turn.shipment.getReasonCode(), masked);
+                    history,
+                    c.getState(),
+                    c.getPendingActionJson(),
+                    turn.shipment.getReasonCode(),
+                    masked,
+                    turn.brand.tone(),
+                    turn.brand.languages());
             addUsage(turn, extraction);
             out = extraction.output();
         } catch (RuntimeException e) {
@@ -167,7 +182,7 @@ public class AgentOrchestrator {
         if (out == null) {
             return reply(turn, text(Key.UNCLEAR, turn.language()));
         }
-        turn.conversation.setLanguage(language(out.detected_language(), turn.language()));
+        turn.conversation.setLanguage(supported(language(out.detected_language(), turn.language()), turn.brand));
         save(turn);
 
         String intent = out.intent() == null ? "unclear" : out.intent().strip().toLowerCase(Locale.ROOT);
@@ -184,6 +199,10 @@ public class AgentOrchestrator {
         }
         if (turn.conversation.getState() == ConversationState.WRITE_PENDING) {
             return whileWritePending(turn, intent);
+        }
+        // Only the four configurable intents can be blocked; opt_out and abuse were handled above.
+        if (BrandConfigService.ACTIONS.contains(intent) && !turn.brand.allowedActions().contains(intent)) {
+            return blocked(turn, intent);
         }
         boolean confirming = turn.conversation.getState() == ConversationState.AWAITING_CONFIRMATION;
         return switch (intent) {
@@ -202,6 +221,11 @@ public class AgentOrchestrator {
                     ? reply(turn, confirmQuestion(turn, pending(turn)))
                     : reply(turn, modelReply(turn, out, Key.UNCLEAR));
         };
+    }
+
+    /** For the retry job: the same command, and so the same Idempotency-Key, as the customer's turn built. */
+    public static WriteCommand commandFor(PendingAction action) {
+        return action.toCommand();
     }
 
     /** Sends at most one reminder; the next call hands the conversation to ops. */
@@ -319,6 +343,12 @@ public class AgentOrchestrator {
 
     private AgentReply execute(Turn turn) {
         PendingAction action = pending(turn);
+        // The brand may have disabled the action since it was proposed. A pending write is left alone: it was
+        // allowed when the customer confirmed it and may already have landed.
+        if (turn.conversation.getState() == ConversationState.AWAITING_CONFIRMATION
+                && !turn.brand.allowedActions().contains(configName(action.type()))) {
+            return blocked(turn, configName(action.type()));
+        }
         // A "yes" can arrive a day late.
         if (action.type() == WriteActionType.REATTEMPT && action.date().isBefore(dates.today())) {
             backToAwaitingReply(turn);
@@ -354,6 +384,30 @@ public class AgentOrchestrator {
             case OPT_OUT -> text(Key.OPTED_OUT, language);
         };
         return reply(turn, done);
+    }
+
+    private AgentReply blocked(Turn turn, String action) {
+        backToAwaitingReply(turn);
+        event(turn, "ACTION_BLOCKED_BY_BRAND_CONFIG", TimelineActor.SYSTEM,
+                Map.of("action", action, "brand", turn.shipment.getBrand()));
+        String language = turn.language();
+        String alternatives = turn.brand.allowedActions().stream()
+                .map(allowed -> text(actionName(allowed), language))
+                .collect(Collectors.joining(", "));
+        return reply(turn, text(Key.NOT_AVAILABLE, language, turn.shipment.getBrand(), alternatives, opsContact));
+    }
+
+    private static String configName(WriteActionType type) {
+        return type == WriteActionType.PREPAID_CONVERSION ? "prepaid" : type.name().toLowerCase(Locale.ROOT);
+    }
+
+    private static Key actionName(String action) {
+        return switch (action) {
+            case "reattempt" -> Key.NAME_REATTEMPT;
+            case "address_update" -> Key.NAME_ADDRESS;
+            case "prepaid" -> Key.NAME_PREPAID;
+            default -> Key.NAME_RTO;
+        };
     }
 
     /** The earlier write may or may not have landed, so only the same action is ever retried. */
@@ -400,7 +454,8 @@ public class AgentOrchestrator {
     private Turn load(String conversationId) {
         Conversation c = conversations.findById(conversationId)
                 .orElseThrow(() -> new IllegalArgumentException("Unknown conversation " + conversationId));
-        return new Turn(c, shipments.findById(c.getAwb()).orElseThrow());
+        Shipment shipment = shipments.findById(c.getAwb()).orElseThrow();
+        return new Turn(c, shipment, brandConfigs.getForBrand(shipment.getBrand()));
     }
 
     private void save(Turn turn) {
@@ -461,6 +516,14 @@ public class AgentOrchestrator {
     private static String language(String candidate, String fallback) {
         String code = candidate == null ? "" : candidate.strip().toLowerCase(Locale.ROOT);
         return LANGUAGES.contains(code) ? code : fallback;
+    }
+
+    /** A language the brand does not support falls back to English, or else to the brand's first language. */
+    private static String supported(String language, BrandConfigDto brand) {
+        if (brand.languages().contains(language)) {
+            return language;
+        }
+        return brand.languages().contains("en") ? "en" : brand.languages().getFirst();
     }
 
     private String opening(Turn turn) {
@@ -655,6 +718,15 @@ public class AgentOrchestrator {
                 "मैंने यह हमारी टीम को भेज दिया है। आप %s से भी संपर्क कर सकते हैं।",
                 "Maine yeh hamari team ko bhej diya hai. Aap %s se bhi contact kar sakte hain.",
                 "இதை எங்கள் குழுவிடம் அனுப்பியுள்ளேன். %s-ஐயும் தொடர்பு கொள்ளலாம்."),
+        NOT_AVAILABLE(
+                "Sorry, that option isn't available for %s orders. You can choose: %s. Or contact %s.",
+                "माफ़ कीजिए, %s ऑर्डर के लिए यह विकल्प उपलब्ध नहीं है। आप चुन सकते हैं: %s। या %s से संपर्क करें।",
+                "Sorry, %s orders ke liye yeh option available nahi hai. Aap chun sakte hain: %s. Ya %s se contact karein.",
+                "மன்னிக்கவும், %s ஆர்டர்களுக்கு இந்த வசதி இல்லை. நீங்கள் தேர்வு செய்யலாம்: %s. அல்லது %s-ஐத் தொடர்பு கொள்ளவும்."),
+        NAME_REATTEMPT("another delivery attempt", "दोबारा डिलीवरी", "dobara delivery", "மீண்டும் டெலிவரி"),
+        NAME_ADDRESS("a new address", "नया पता", "naya address", "புதிய முகவரி"),
+        NAME_PREPAID("online payment", "ऑनलाइन भुगतान", "online payment", "ஆன்லைன் கட்டணம்"),
+        NAME_RTO("a return", "वापसी", "return", "திருப்பி அனுப்புதல்"),
         ALREADY_DONE(
                 "This request is already complete. For changes, please contact our support team.",
                 "यह अनुरोध पूरा हो चुका है। बदलाव के लिए कृपया हमारी सहायता टीम से संपर्क करें।",

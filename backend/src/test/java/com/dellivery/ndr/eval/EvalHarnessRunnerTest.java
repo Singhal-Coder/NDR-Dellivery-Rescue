@@ -228,7 +228,7 @@ class EvalHarnessRunnerTest {
                     sleep(5_000L * attempt);
                 }
             }
-        }).when(llm).extract(any(), any(), any(), any(), any());
+        }).when(llm).extract(any(), any(), any(), any(), any(), any(), any());
     }
 
     private static void sleep(long millis) throws InterruptedException {

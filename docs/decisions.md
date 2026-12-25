@@ -101,3 +101,16 @@ The pre-LLM check treats any standalone `stop` as an opt-out (ADR-005 lists the 
 - **SSH key:** generated locally and imported as `dellivery-ndr-key`, so the private key never left the operator's machine.
 - **Trade-offs:** the public IP is not an Elastic IP, so a stop/start changes it and therefore `APP_DOMAIN`. The root volume is deleted on termination, so the database goes with it. If the operator IP changes, the port 22 rule must be updated.
 - **Buildx:** not installed. Compose warns about it, but a test build succeeded.
+
+## ADR-011: Per-brand config and write retry (M8)
+**Status:** locked
+
+- **Enforcement:** `AgentOrchestrator` checks `allowed_actions` when the customer asks and again when they confirm. A write already in `WRITE_PENDING` is not re-checked, because it was allowed when confirmed and may have landed. `STOP` and abuse are handled before the check.
+- **Languages** are enforced too: an unsupported one falls back to `en`, else the brand's first language.
+- **Tone reaches model wording only.** Most replies are fixed templates, so tone changes only the `off_topic` and `unclear` replies.
+- **Opening and "what would you like" templates still list every option.** A disabled one is refused when asked for.
+- **Retry limit:** 5 failed write calls in total, including the one in the customer's turn, counted from `TMS_WRITE_FAILED` timeline rows. No new column, and it survives restarts.
+- **Retry skips** human-takeover conversations, and escalates a re-attempt whose date has passed.
+- **No message after a successful retry.** A prepaid payment link is then only in the timeline, so ops must send it.
+- **Retry needs `POLLER_ENABLED=true`,** and takes the in-process lock (single instance, as in ADR-008).
+- **CORS:** `PUT /api/ops/brands/{brand}` carries `@CrossOrigin` for the Vite dev server, since `CorsConfig` allows GET and POST only.

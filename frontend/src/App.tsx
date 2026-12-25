@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import BrandConfigPanel from './components/BrandConfigPanel'
 import ConversationDetail from './components/ConversationDetail'
 import ConversationList from './components/ConversationList'
 import MetricsBar from './components/MetricsBar'
@@ -8,6 +9,7 @@ import WhatsAppSimulator from './components/WhatsAppSimulator'
 const TABS = [
   ['ops', 'Ops Console'],
   ['simulator', 'WhatsApp Simulator'],
+  ['brands', 'Brand Config'],
 ] as const
 
 export default function App() {
@@ -46,8 +48,8 @@ export default function App() {
           </main>
         </>
       ) : (
-        <main className="min-h-0 flex-1">
-          <WhatsAppSimulator />
+        <main className="min-h-0 flex-1 overflow-y-auto">
+          {tab === 'simulator' ? <WhatsAppSimulator /> : <BrandConfigPanel />}
         </main>
       )}
     </div>
