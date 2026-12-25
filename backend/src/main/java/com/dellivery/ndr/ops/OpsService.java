@@ -2,6 +2,7 @@ package com.dellivery.ndr.ops;
 
 import com.dellivery.ndr.agent.AgentOrchestrator;
 import com.dellivery.ndr.agent.AgentReply;
+import com.dellivery.ndr.agent.PendingAction;
 import com.dellivery.ndr.agent.PiiScrubberService;
 import com.dellivery.ndr.domain.Conversation;
 import com.dellivery.ndr.domain.ConversationState;
@@ -34,6 +35,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -156,6 +158,55 @@ public class OpsService {
                                 e.getConversationId(),
                                 e.getCreatedAt()))
                         .toList());
+    }
+
+    public record MaskedPreview(
+            String masked_customer_name,
+            String masked_phone,
+            String masked_address,
+            List<MaskedMessage> masked_messages,
+            PendingAction pending_action_masked) {}
+
+    public record MaskedMessage(MessageSender sender, String masked_text) {}
+
+    /**
+     * Messages are the stored masked copies, which are what the model reads as history. As in the agent, the street
+     * of a pending address update is hidden too: it is not on file, so the shipment-based mask misses it.
+     */
+    public MaskedPreview maskedPreview(String id) {
+        Conversation c = conversation(id);
+        Shipment s = shipments.findById(c.getAwb()).orElseThrow();
+        PendingAction pending = c.getPendingActionJson() == null
+                ? null
+                : json.readValue(c.getPendingActionJson(), PendingAction.class);
+        // Carries only the pending street, so that the scrubber masks it. Never saved.
+        Shipment proposed = new Shipment();
+        if (pending != null && pending.type() == WriteActionType.ADDRESS_UPDATE) {
+            proposed.setAddressLine1(pending.line1());
+            pending = new PendingAction(
+                    pending.type(),
+                    null,
+                    null,
+                    pii.mask(pending.line1(), proposed),
+                    pii.mask(pii.mask(pending.landmark(), proposed), s),
+                    pending.city(),
+                    pending.pincode());
+        }
+        String phone = pii.mask(s.getCustomerPhone(), s);
+        return new MaskedPreview(
+                pii.mask(s.getCustomerName(), s),
+                // A number in a format the scrubber does not recognise is still never returned.
+                phone.equals(s.getCustomerPhone()) ? "[PHONE]" : phone,
+                pii.mask(
+                        Stream.of(s.getAddressLine1(), s.getAddressLandmark(), s.getAddressCity(), s.getAddressPincode())
+                                .filter(Objects::nonNull)
+                                .collect(Collectors.joining(", ")),
+                        s),
+                messages.findByConversationIdOrderByCreatedAtAscIdAsc(id).stream()
+                        .filter(m -> m.getMaskedContent() != null)
+                        .map(m -> new MaskedMessage(m.getSender(), pii.mask(m.getMaskedContent(), proposed)))
+                        .toList(),
+                pending);
     }
 
     public OpsDtos.ConversationDetail takeover(String id, boolean takeover) {

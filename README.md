@@ -19,6 +19,27 @@ The model reads the customer's message; Java owns every state change, business r
 
 The 300-conversation run uses the provided sample set, and the 40-conversation held-out set is author-written unseen wording, not an independent blind set. Latency is server-side agent time with a mocked TMS. Details: [eval report](docs/eval_report.md).
 
+> **RTO economics:** at **₹0.0550 AI cost per rescued shipment** against the pilot brief's **₹150–₹200 per RTO**, each avoided RTO returns about **2,700×–3,600×** the AI spend (the cost is ~182× under Ritu's ₹10 ceiling).
+> "Rescued" in the evals means a correct `reattempt`, `address_update` or `prepaid` action against a mocked TMS, **not** a doorstep delivery, so the multiple is a best case and covers AI cost only.
+
+### Engineering Optimization (Baseline → Final)
+
+Same 300-conversation sample set; earlier figures are the versions of the [eval report](docs/eval_report.md) committed at each milestone.
+
+| Measure | Baseline (M6) | M9 | Final |
+|---|---|---|---|
+| Accuracy | 96.0% (288/300) | 97.7% (293/300) | **100.0% (300/300)**, plus **40/40** held-out |
+| LLM calls | 479 | 484 | **275** (M10 deterministic confirmation fast-path) |
+| AI cost per rescued shipment | ₹0.0749 | ₹0.0925 | **₹0.0550** |
+
+In the final run, **44.9%** of turns made no model call (**p50 15.7 ms**); the earlier runs did not record latency.
+
+**Safety and PII hardening:**
+
+- The street line of a pending address update is masked in model context; it used to reach the model (M11b, [ADR-014](docs/decisions.md)).
+- "Bus stop" and similar landmarks are excluded from the `STOP` check, which as first specified would have opted the customer out ([ADR-005](docs/decisions.md)).
+- **13/13** live EC2 red-team vectors passed, 7 API and 6 headed Playwright ([report](docs/redteam_report.md)).
+
 ## Architecture
 
 Customer, ops and grader traffic goes through Caddy (auto-HTTPS) to Spring Boot 4.2.1 (Java 21, Spring AI 2.1.1), which uses MySQL 8, Gemini 3.1 Flash-Lite and the Dellivery TMS. The frontend is a React SPA.

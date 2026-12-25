@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { Bot, History, UserRound } from 'lucide-react'
+import { Bot, History, ShieldCheck, UserRound } from 'lucide-react'
 import { api, errorText, usePolling } from '../api'
 import type { ChatMessage, ConversationDetail as Detail, TimelineEvent } from '../types'
 import { Bubble, ChatScroll, Composer, label, Notice, StateBadge, time } from './shared'
@@ -11,10 +11,17 @@ const TONE: Record<ChatMessage['sender'], string> = {
   SYSTEM: 'bg-slate-100',
 }
 
-export default function ConversationDetail({ id }: { id: string }) {
+export type SidePanel = 'timeline' | 'masked' | null
+
+interface Props {
+  id: string
+  panel: SidePanel
+  onPanel: (panel: SidePanel) => void
+}
+
+export default function ConversationDetail({ id, panel, onPanel }: Props) {
   const { data, error, set } = usePolling(useCallback(() => api.detail(id), [id]), 5_000)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [showTimeline, setShowTimeline] = useState(true)
   const [busy, setBusy] = useState(false)
 
   if (!data) return <Notice error={!!error}>{error ?? 'Loading conversation…'}</Notice>
@@ -69,11 +76,19 @@ export default function ConversationDetail({ id }: { id: string }) {
           </button>
           <button
             type="button"
-            onClick={() => setShowTimeline(!showTimeline)}
-            aria-pressed={showTimeline}
+            onClick={() => onPanel(panel === 'timeline' ? null : 'timeline')}
+            aria-pressed={panel === 'timeline'}
             className="flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 text-sm"
           >
             <History size={15} /> Timeline
+          </button>
+          <button
+            type="button"
+            onClick={() => onPanel(panel === 'masked' ? null : 'masked')}
+            aria-pressed={panel === 'masked'}
+            className="flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 text-sm"
+          >
+            <ShieldCheck size={15} /> View Masked PII
           </button>
         </div>
       </header>
@@ -99,9 +114,51 @@ export default function ConversationDetail({ id }: { id: string }) {
             onSend={(text) => run(() => api.opsReply(id, text))}
           />
         </div>
-        {showTimeline && <Timeline events={data.shipment_timeline} />}
+        {panel === 'timeline' && <Timeline events={data.shipment_timeline} />}
+        {panel === 'masked' && <MaskedContext id={id} />}
       </div>
     </div>
+  )
+}
+
+function MaskedContext({ id }: { id: string }) {
+  const { data, error } = usePolling(useCallback(() => api.maskedPreview(id), [id]), 5_000)
+  return (
+    <aside className="max-h-64 overflow-y-auto border-t border-slate-200 p-3 md:max-h-none md:w-80 md:border-t-0 md:border-l">
+      <h3 className="text-sm font-semibold">Masked Context</h3>
+      <p className="mb-2 text-[11px] text-slate-500">
+        Output of the PII scrubber. It matches phone numbers, the full customer name and the street on file. A first
+        name alone, or a new address being typed for the first time, is not masked.
+      </p>
+      {error && <Notice error>{error}</Notice>}
+      {!data && !error && <Notice>Loading…</Notice>}
+      {data && (
+        <div className="space-y-2 text-xs break-words">
+          <dl className="font-mono">
+            <dt className="text-slate-400">name</dt>
+            <dd>{data.masked_customer_name}</dd>
+            <dt className="text-slate-400">phone</dt>
+            <dd>{data.masked_phone}</dd>
+            <dt className="text-slate-400">address</dt>
+            <dd>{data.masked_address}</dd>
+            {data.pending_action_masked && (
+              <>
+                <dt className="text-slate-400">pending action</dt>
+                <dd>{JSON.stringify(data.pending_action_masked)}</dd>
+              </>
+            )}
+          </dl>
+          <ol className="space-y-2 border-t border-slate-200 pt-2">
+            {data.masked_messages.map((m, i) => (
+              <li key={i}>
+                <p className="text-[11px] text-slate-400">{m.sender}</p>
+                <p className="font-mono whitespace-pre-wrap">{m.masked_text}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </aside>
   )
 }
 

@@ -183,6 +183,32 @@ class OpsControllerTest {
     }
 
     @Test
+    void maskedPreviewHidesPiiAndCallsNeitherTheModelNorTheTms() throws Exception {
+        shipment("AWB-A", "Plum", "ADDRESS_ISSUE", "Asha Verma");
+        String id = conversation("AWB-A", ConversationState.ESCALATED, "en", true);
+        postJson(BASE + "/" + id + "/reply", "{\"text\":\"Asha Verma, 9876541521, 1 Test Road or 7 New Lane\"}")
+                .andExpect(status().isOk());
+        Conversation c = conversations.findById(id).orElseThrow();
+        c.setPendingActionJson("""
+                {"type":"ADDRESS_UPDATE","line1":"7 New Lane","landmark":"behind 7 New Lane","city":"Pune",\
+                "pincode":"411001"}""");
+        conversations.save(c);
+
+        mvc.perform(get(BASE + "/{id}/masked-preview", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.masked_customer_name").value("[CUSTOMER_NAME]"))
+                .andExpect(jsonPath("$.masked_phone").value("[PHONE]"))
+                .andExpect(jsonPath("$.masked_address").value("[ADDRESS], Pune, 411001"))
+                .andExpect(jsonPath("$.masked_messages[0].sender").value("OPS"))
+                .andExpect(jsonPath("$.masked_messages[0].masked_text")
+                        .value("[CUSTOMER_NAME], [PHONE], [ADDRESS] or [ADDRESS]"))
+                .andExpect(jsonPath("$.pending_action_masked.line1").value("[ADDRESS]"))
+                .andExpect(jsonPath("$.pending_action_masked.landmark").value("behind [ADDRESS]"));
+        mvc.perform(get(BASE + "/nope/masked-preview")).andExpect(status().isNotFound());
+        verifyNoInteractions(llm, tmsClient);
+    }
+
+    @Test
     void takeoverPausesTheAiAndHandingBackResumesIt() throws Exception {
         shipment("AWB-A", "Plum", "COD_NOT_READY", "Asha Verma");
         String id = conversation("AWB-A", ConversationState.AWAITING_REPLY, "en", false);

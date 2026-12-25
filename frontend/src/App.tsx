@@ -1,8 +1,10 @@
 import { useState } from 'react'
-import { PhoneCall } from 'lucide-react'
+import { ClipboardCheck, PhoneCall } from 'lucide-react'
+import { api } from './api'
 import BrandConfigPanel from './components/BrandConfigPanel'
-import ConversationDetail from './components/ConversationDetail'
+import ConversationDetail, { type SidePanel } from './components/ConversationDetail'
 import ConversationList from './components/ConversationList'
+import EvaluatorGuideModal, { type GuideTarget } from './components/EvaluatorGuideModal'
 import MetricsBar from './components/MetricsBar'
 import { Notice } from './components/shared'
 import VoiceSimulator from './components/VoiceSimulator'
@@ -19,6 +21,23 @@ export default function App() {
   const [tab, setTab] = useState<(typeof TABS)[number][0]>('ops')
   const [selected, setSelected] = useState<string | null>(null)
   const [called, setCalled] = useState<string | null>(null)
+  const [panel, setPanel] = useState<SidePanel>('timeline')
+  const [guide, setGuide] = useState(false)
+
+  const open = (next: (typeof TABS)[number][0]) => {
+    setCalled(null) // only the Trigger Voice Call button dials by itself
+    setTab(next)
+  }
+  const jump = async (target: GuideTarget) => {
+    setGuide(false)
+    if (target !== 'timeline' && target !== 'masked') return open(target)
+    open('ops')
+    setPanel(target)
+    if (selected) return
+    // These panels belong to a conversation, so open the newest one. On failure the console shows its own error.
+    const [newest] = await api.list().catch(() => [])
+    if (newest) setSelected((current) => current ?? newest.id)
+  }
 
   return (
     <div className="flex min-h-screen flex-col gap-3 bg-slate-100 p-3 text-slate-900 lg:h-screen">
@@ -29,10 +48,7 @@ export default function App() {
             <button
               key={value}
               type="button"
-              onClick={() => {
-                setCalled(null) // only the Trigger Voice Call button dials by itself
-                setTab(value)
-              }}
+              onClick={() => open(value)}
               aria-current={tab === value}
               className={`rounded px-3 py-1 text-sm ${tab === value ? 'bg-emerald-600 text-white' : 'hover:bg-slate-200'}`}
             >
@@ -40,6 +56,13 @@ export default function App() {
             </button>
           ))}
         </nav>
+        <button
+          type="button"
+          onClick={() => setGuide(true)}
+          className="flex items-center gap-1 rounded border border-emerald-600 px-3 py-1 text-sm font-medium text-emerald-700 hover:bg-emerald-50"
+        >
+          <ClipboardCheck size={14} /> Evaluator Guide
+        </button>
         {tab === 'ops' && (
           <button
             type="button"
@@ -64,7 +87,11 @@ export default function App() {
               <ConversationList selected={selected} onSelect={setSelected} />
             </div>
             <div className="h-[40rem] min-h-0 lg:h-auto">
-              {selected ? <ConversationDetail key={selected} id={selected} /> : <Notice>Select a conversation.</Notice>}
+              {selected ? (
+                <ConversationDetail key={selected} id={selected} panel={panel} onPanel={setPanel} />
+              ) : (
+                <Notice>Select a conversation.</Notice>
+              )}
             </div>
           </main>
         </>
@@ -75,6 +102,7 @@ export default function App() {
           {tab === 'voice' && <VoiceSimulator autoStartId={called} />}
         </main>
       )}
+      {guide && <EvaluatorGuideModal onJump={(target) => void jump(target)} onClose={() => setGuide(false)} />}
     </div>
   )
 }

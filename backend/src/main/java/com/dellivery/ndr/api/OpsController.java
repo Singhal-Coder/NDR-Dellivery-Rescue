@@ -60,6 +60,12 @@ public class OpsController {
         return ops.detail(id);
     }
 
+    /** What the PII scrubber leaves of this conversation. Read-only: no model or TMS call. */
+    @GetMapping("/conversations/{id}/masked-preview")
+    public OpsService.MaskedPreview maskedPreview(@PathVariable String id) {
+        return ops.maskedPreview(id);
+    }
+
     @PostMapping("/conversations/{id}/takeover")
     public OpsDtos.ConversationDetail takeover(
             @PathVariable String id, @RequestBody OpsDtos.TakeoverRequest request) {

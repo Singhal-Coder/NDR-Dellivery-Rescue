@@ -208,3 +208,71 @@ Model-written replies that promise a discount, refund or free delivery, or leak 
 - A per-conversation lock stops a mid-flight AI turn from overwriting a human takeover. Ops actions, simulator turns, reminders and write retries share it; `/api/eval` turns do not.
 - Metrics count shipments, not conversations: `rescued % = rescued / contacted`.
 - Brand tone, allowed actions and languages are editable live.
+
+## 6. TMS write-back and lost responses
+
+The flow for a write the customer confirms. Opt-out writes skip the confirmation step and are not retried.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Customer
+    participant Agent as AgentOrchestrator
+    participant Write as TmsWriteService
+    participant DB as MySQL
+    participant Client as TmsClient
+    participant TMS as Dellivery TMS
+    participant Retry as WriteRetryScheduler
+
+    Customer->>Agent: "yes"
+    Agent->>Write: executeWrite(conversation, command)
+    Write->>DB: save job as IN_PROGRESS with deterministic Idempotency-Key
+    Note over Write,DB: Committed before the TMS is called
+    Write->>Client: write(apiKey, awb, command, key)
+    Client->>TMS: POST with Idempotency-Key (28 RPM per API key)
+    Note over Client,TMS: Up to 4 attempts on 429, 5xx or I/O error, same key
+
+    alt 200 OK
+        TMS-->>Client: result
+        Client-->>Write: success
+        Write->>DB: job SUCCEEDED
+        Write-->>Agent: response
+        Agent->>DB: conversation RESOLVED
+        Agent-->>Customer: "Done" (prepaid sends the payment link)
+    else 429, 5xx, timeout or dropped response after all attempts
+        Client-->>Write: TmsException
+        Write->>DB: job FAILED
+        Write-->>Agent: TmsException
+        Agent->>DB: conversation WRITE_PENDING
+        Agent-->>Customer: "Still being processed" (never "Done")
+        alt Background retry (POLLER_ENABLED=true, every 60 s)
+            Retry->>Write: executeWrite (same command, same key)
+        else Customer repeats "yes"
+            Customer->>Agent: "yes"
+            Agent->>Write: executeWrite (same command, same key)
+        end
+        Write->>Client: write with the same key
+        Client->>TMS: POST with the same Idempotency-Key
+        Note over TMS: A write that already landed is replayed, not booked twice
+    else Non-429 4xx
+        TMS-->>Client: rejected
+        Client-->>Write: TmsException, not retried
+        Write->>DB: job FAILED
+        Write-->>Agent: TmsException
+        Agent->>DB: conversation ESCALATED to Ops
+        Agent-->>Customer: handoff message
+    end
+```
+
+A successful retry moves the conversation to `RESOLVED` and sends the confirmation, unless the customer has opted out or ops has taken over. The background job escalates a rejected write, a re-attempt whose date has passed, or 5 failed write calls in total.
+
+## 7. TMS sandbox quirks
+
+| Behaviour | How it is handled |
+|---|---|
+| `GET /v1/pincodes/{pin}` answers in the response body | A `200` alone is not acceptance: `valid && serviceable` must both be true. A failed lookup proposes nothing |
+| `429`: limit of 30 requests per minute per API key | Throttled to 28 per 60 s per key; a `429` waits for `Retry-After` (2 s if absent) |
+| `5xx` or a write response lost in transit | Persisted `Idempotency-Key`, then `WRITE_PENDING` retry. A replay is marked by the `idempotent-replay` header |
+| Delivery dates: no Sundays, only today to +3 days (IST) | Checked in Java before any TMS call; Sunday becomes a Monday proposal the customer must confirm |
+| No writes or messages after an opt-out | `STOP` is checked before the model; a voice call to an opted-out customer gets `409` from this app |
+| Any other `4xx` on a confirmed write | Not retried; the conversation is escalated to ops |

@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BrandConfig, ConversationDetail, ConversationSummary, Filters, Metrics, VoiceCall, VoiceCallStatus, VoiceTurn } from './types'
 
+export interface MaskedPreview {
+  masked_customer_name: string
+  masked_phone: string
+  masked_address: string
+  masked_messages: { sender: string; masked_text: string }[]
+  pending_action_masked: Record<string, string> | null
+}
+
 const ERRORS: Record<number, string> = {
   400: 'The request was not valid.',
   404: 'Not found. Check the AWB.',
@@ -29,6 +37,7 @@ export const api = {
     return request<ConversationSummary[]>(`/api/ops/conversations?${query}`)
   },
   detail: (id: string) => request<ConversationDetail>(conversation(id)),
+  maskedPreview: (id: string) => request<MaskedPreview>(`${conversation(id)}/masked-preview`),
   takeover: (id: string, takeover: boolean) =>
     request<ConversationDetail>(`${conversation(id)}/takeover`, { takeover }),
   opsReply: (id: string, text: string) => request<ConversationDetail>(`${conversation(id)}/reply`, { text }),
