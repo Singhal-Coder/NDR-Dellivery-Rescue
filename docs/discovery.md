@@ -32,10 +32,10 @@ When a delivery attempt fails (a Non-Delivery Report, NDR), Dellivery has a shor
 - Pincode serviceability check
 - Replies in Hindi and Tamil script
 - 300-conversation evaluation harness
+- Per-brand configuration (tone, allowed actions, languages), added in M8
 
 **Not in scope**
 - Outbound voice calls
-- Per-brand configuration UI
 - WhatsApp Business API or Twilio integration
 - Role-based access control (RBAC)
 

@@ -28,6 +28,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -191,14 +192,24 @@ public class AgentOrchestrator {
             }
         }
 
+        String pendingLine1 = pendingLine1(turn);
+        String pendingForModel = c.getPendingActionJson();
+        String textForModel = masked;
+        if (pendingLine1 != null) {
+            // A new address is not on file yet, so the shipment-based mask misses it, here and in the history.
+            history.forEach(m -> m.setMaskedContent(hide(m.getMaskedContent(), pendingLine1)));
+            textForModel = hide(masked, pendingLine1);
+            pendingForModel = maskedAddressAction(turn);
+        }
+
         AgentTurnOutput out;
         try {
             LlmExtractorService.Extraction extraction = llm.extract(
                     history,
                     c.getState(),
-                    c.getPendingActionJson(),
+                    pendingForModel,
                     turn.shipment.getReasonCode(),
-                    masked,
+                    textForModel,
                     turn.brand.tone(),
                     turn.brand.languages());
             addUsage(turn, extraction);
@@ -238,7 +249,7 @@ public class AgentOrchestrator {
             case "discount_or_refund" -> reply(turn, guardrails.safeReply(turn.language()));
             case "off_topic" -> reply(turn, modelReply(turn, out, Key.OFF_TOPIC));
             case "reattempt" -> proposeReattempt(turn, out.reattempt());
-            case "address_update" -> proposeAddress(turn, out.address());
+            case "address_update" -> proposeAddress(turn, out.address(), masked);
             case "prepaid" -> propose(turn, PendingAction.of(WriteActionType.PREPAID_CONVERSION));
             case "rto" -> propose(turn, PendingAction.of(WriteActionType.RTO));
             case "confirm_yes" -> confirming ? execute(turn) : reply(turn, text(Key.ASK_CHOICE, turn.language()));
@@ -322,7 +333,7 @@ public class AgentOrchestrator {
         };
     }
 
-    private AgentReply proposeAddress(Turn turn, AgentTurnOutput.AddressExtract extract) {
+    private AgentReply proposeAddress(Turn turn, AgentTurnOutput.AddressExtract extract, String masked) {
         String pincode = extract == null || extract.pincode() == null ? "" : extract.pincode().replaceAll("\\s", "");
         if (!PINCODE.matcher(pincode).matches()) {
             return rejectPincode(turn);
@@ -338,22 +349,28 @@ public class AgentOrchestrator {
         if (!check.valid() || !check.serviceable()) {
             return rejectPincode(turn);
         }
-        String line1 = restore(extract.line1(), turn.shipment);
-        String landmark = restore(extract.landmark(), turn.shipment);
+        // When amending a pending address, the model's [ADDRESS] (or no line1) means the pending street, unless the
+        // customer's own message named the address on file.
+        String pendingLine1 = pendingLine1(turn);
+        String street = pendingLine1 == null || masked.contains(PiiScrubberService.ADDRESS)
+                ? turn.shipment.getAddressLine1()
+                : pendingLine1;
+        String line1 = restore(extract.line1(), turn.shipment, street);
+        String landmark = restore(extract.landmark(), turn.shipment, street);
         return propose(turn, PendingAction.address(
-                line1 == null ? turn.shipment.getAddressLine1() : line1,
+                line1 == null ? street : line1,
                 landmark,
                 turn.shipment.getAddressCity(),
                 pincode));
     }
 
     /** The model sees masked text, so no mask token may be written to the TMS. */
-    private static String restore(String value, Shipment shipment) {
+    private static String restore(String value, Shipment shipment, String street) {
         if (value == null) {
             return null;
         }
         String restored = value
-                .replace(PiiScrubberService.ADDRESS, shipment.getAddressLine1())
+                .replace(PiiScrubberService.ADDRESS, street)
                 .replace(PiiScrubberService.CUSTOMER_NAME, shipment.getCustomerName())
                 .replace(PiiScrubberService.PHONE, "")
                 .strip();
@@ -384,6 +401,35 @@ public class AgentOrchestrator {
 
     private PendingAction pending(Turn turn) {
         return json.readValue(turn.conversation.getPendingActionJson(), PendingAction.class);
+    }
+
+    /** The street of an address update awaiting an answer, or null. */
+    private String pendingLine1(Turn turn) {
+        if (turn.conversation.getPendingActionJson() == null) {
+            return null;
+        }
+        PendingAction action = pending(turn);
+        return action.type() == WriteActionType.ADDRESS_UPDATE ? action.line1() : null;
+    }
+
+    /** For the prompt only: the stored action and the TMS write keep the real street. */
+    private String maskedAddressAction(Turn turn) {
+        PendingAction action = pending(turn);
+        return json.writeValueAsString(PendingAction.address(
+                PiiScrubberService.ADDRESS,
+                // The landmark can carry the street too, restored from a mask token.
+                pii.mask(hide(action.landmark(), action.line1()), turn.shipment),
+                action.city(),
+                action.pincode()));
+    }
+
+    private static String hide(String text, String street) {
+        if (text == null || street.isBlank()) {
+            return text;
+        }
+        return Pattern.compile(Pattern.quote(street), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE)
+                .matcher(text)
+                .replaceAll(Matcher.quoteReplacement(PiiScrubberService.ADDRESS));
     }
 
     private AgentReply execute(Turn turn) {

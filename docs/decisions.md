@@ -70,8 +70,8 @@ A living record of trade-offs and bug fixes. Add new entries; if a decision chan
 - **Outcome names:** the agent records `prepaid_conversion`; the harness reads it as the dataset's `prepaid`.
 - **Rescued shipment:** counted only when the conversation also passed, so a wrong date or pincode is not a rescue.
 
-## Open: "stop wasting my time" opts the customer out
-The pre-LLM check treats any standalone `stop` as an opt-out (ADR-005 lists the exceptions). The sample data labels "You people are useless idiots, stop wasting my time" as `close_politely`, in 4 of the 300 conversations. Those 4 fail in the eval whatever the model does. Changing this means choosing between a stricter opt-out rule and the risk of messaging someone who asked us to stop.
+## Resolved: "stop wasting my time" opted the customer out
+Closed by ADR-012: it is no longer a pre-LLM opt-out and goes to the model as abuse.
 
 ## ADR-008: Ops console, simulator and poller (M5)
 **Status:** locked
@@ -133,3 +133,11 @@ The pre-LLM check treats any standalone `stop` as an opt-out (ADR-005 lists the 
 - **Circuit breaker:** customer message 11 (`app.agent.max-customer-turns`, default 10) in `AWAITING_REPLY` or `AWAITING_CONFIRMATION` escalates with `max_turns_reached`, even if it is a "yes". The pending action is dropped.
 - **Why not summarise the middle turns:** summarising costs extra model calls and latency. A window plus a turn limit costs nothing and gives a fixed ₹ ceiling for these two states.
 - **Gap:** `WRITE_PENDING` is exempt, so its messages still reach the model without a limit. The window bounds the size of each call, not their number.
+
+## ADR-014: Pending address is masked in model context
+**Status:** locked
+
+- **Problem:** `pending_action_json` was put into the prompt as stored, so the street line of a pending address update reached the model.
+- **Decision:** the model gets a copy with `line1` as `[ADDRESS]`. The same street is also masked in the history and latest message, because a new address is not on file and the shipment-based mask misses it. The stored action and the TMS write are unchanged.
+- **Token meaning:** while amending a pending address, `[ADDRESS]` or a missing `line1` from the model means the pending street. If the customer's message named the address on file, it means that one.
+- **Trade-off:** masking matches the exact stored text, ignoring case. A differently worded copy in the history is not caught. A new address is still sent when the customer types it, and again in history once it is no longer pending.

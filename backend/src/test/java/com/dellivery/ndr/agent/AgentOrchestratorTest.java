@@ -204,6 +204,44 @@ class AgentOrchestratorTest {
                 "1 Test Road, c/o Asha Verma", null, "Pune", "411021")));
     }
 
+    /** Covers a street already on file and a new one the customer typed. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @SuppressWarnings("unchecked")
+    void pendingStreetAddressNeverReachesTheModel(boolean onFile) {
+        String street = "Flat 302, Shanti Apartments";
+        if (onFile) {
+            shipment.setAddressLine1(street);
+            shipment = shipments.save(shipment);
+        }
+        model(
+                address(onFile ? null : street, "411021"),
+                new AgentTurnOutput("address_update", "en", null,
+                        new AgentTurnOutput.AddressExtract("[ADDRESS]", "Metro Gate 2", "411021"), "ok"));
+        when(tmsClient.checkPincode("tenant-key", "411021")).thenReturn(new PincodeResponse("411021", true, true));
+        written(new TmsWriteResponse(AWB, "NDR", null, null, null, null, false));
+        agent.handleCustomerMessage(id, onFile ? "my pincode is 411021" : street + ", 411021");
+        clearInvocations(llm);
+
+        agent.handleCustomerMessage(id, "Actually change the landmark to Metro Gate 2");
+
+        ArgumentCaptor<List<Message>> history = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<String> pending = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> latest = ArgumentCaptor.forClass(String.class);
+        verify(llm).extract(history.capture(), eq(ConversationState.AWAITING_CONFIRMATION), pending.capture(), any(),
+                latest.capture(), any(), any());
+        String prompt = String.join("\n", promptFor(
+                history.getValue(), ConversationState.AWAITING_CONFIRMATION, pending.getValue(), latest.getValue()));
+        assertThat(prompt)
+                .contains("ADDRESS_UPDATE", "[ADDRESS]", "411021", "Metro Gate 2")
+                .doesNotContainIgnoringCase("Flat 302")
+                .doesNotContainIgnoringCase("Shanti Apartments");
+
+        // The amended proposal and the write keep the real street.
+        agent.handleCustomerMessage(id, "yes");
+        verify(tmsWrites).executeWrite(any(), eq(new WriteCommand.AddressUpdate(street, "Metro Gate 2", "Pune", "411021")));
+    }
+
     @Test
     void prepaidReplyCarriesThePaymentLink() {
         model(intent("prepaid"), intent("confirm_yes"));
@@ -455,9 +493,15 @@ class AgentOrchestratorTest {
         }).toList();
     }
 
-    /** The texts a real extractor sends after its system message, with the chat client mocked. */
-    @SuppressWarnings("unchecked")
+    /** The texts a real extractor sends after its system message. */
     private static List<String> promptFor(List<Message> history) {
+        return promptFor(history, ConversationState.AWAITING_REPLY, null, "latest").stream().skip(1).toList();
+    }
+
+    /** Every text a real extractor sends, with the chat client mocked. */
+    @SuppressWarnings("unchecked")
+    private static List<String> promptFor(
+            List<Message> history, ConversationState state, String pendingActionJson, String latest) {
         ChatClient.Builder builder = mock(ChatClient.Builder.class);
         ChatClient client = mock(ChatClient.class);
         ChatClient.ChatClientRequestSpec request = mock(ChatClient.ChatClientRequestSpec.class);
@@ -472,9 +516,9 @@ class AgentOrchestratorTest {
                 .thenReturn(new ResponseEntity<>(response, intent("unclear")));
 
         new LlmExtractorService(builder, new ClockConfig().istDateValidator())
-                .extract(history, ConversationState.AWAITING_REPLY, null, "OTHER", "latest", "friendly", List.of("en"));
+                .extract(history, state, pendingActionJson, "OTHER", latest, "friendly", List.of("en"));
 
-        return sent.getValue().stream().skip(1).map(org.springframework.ai.chat.messages.Message::getText).toList();
+        return sent.getValue().stream().map(org.springframework.ai.chat.messages.Message::getText).toList();
     }
 
     /** Moves the shipment to a brand of the test's own, so the seeded rows stay as they are. */
