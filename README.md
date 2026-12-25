@@ -11,6 +11,7 @@ The model reads the customer's message; Java owns every state change, business r
 | Adversarial and prompt-injection suite (live model) | **10/10 passed**, plus 43 offline deterministic safety tests |
 | AI cost per rescued shipment | **₹0.0550** against a ₹10 ceiling (275 LLM calls for 300 conversations) |
 | Offline test suite (`mvn test`) | **189 run, 0 failures, 11 skipped** (10 live adversarial, 1 eval harness) |
+| Live red-team audit (EC2) | **7/7 vectors passed** (auth, injection, race condition, brand config) |
 
 The eval uses the provided sample set (not a held-out one), the real model and a mocked TMS. Details: [eval report](docs/eval_report.md).
 
@@ -26,6 +27,8 @@ Diagram, data model, state machine and trade-offs: **[ARCHITECTURE.md](ARCHITECT
 
 ## Test Logins
 
+**Live URL:** <https://13.207.120.68.nip.io>
+
 | Where | Username | Password |
 |---|---|---|
 | Live Ops Console and Simulator (HTTP Basic Auth) | `ops` | `ugcws7e93bc.2id%vsw` |
@@ -38,14 +41,14 @@ Diagram, data model, state machine and trade-offs: **[ARCHITECTURE.md](ARCHITECT
 |---|---|---|
 | M1 | Discovery: problem, users, metrics, scope | ✅ Done |
 | M2 | TMS client: rate limit, retries, idempotent writes | ✅ Done |
-| M3 | Agent core: state machine, PII masking, guardrails | ✅ Done |
-| M4 | Eval hooks and 300-conversation harness | ✅ Done |
-| M5 | Ops console, customer simulator, poller and reminders | ✅ Done |
-| M6 | Deployment: Docker Compose, Caddy HTTPS and auth | ✅ Done |
-| G1 | `<G1_NAME_FROM_BRIEF>` | `<G1_STATUS>` |
-| G2 | Per-brand config: tone, allowed actions, languages | ✅ Done |
+| M3 | Agent: multilingual NDR resolution, state machine, 2-turn confirmation | ✅ Done |
+| M4 | Write-back & shipment timeline audit trail | ✅ Done |
+| M5 | Ops console, human takeover, WhatsApp simulator, poller & reminders | ✅ Done |
+| M6 | Safety: PII masking, `STOP` opt-out, output & prompt-injection guardrails | ✅ Done |
+| G1 | Eval harness: 300-conversation accuracy & ₹/rescue cost report | ✅ Done |
+| G2 | Per-brand config: tone, allowed actions, languages (DB + UI) | ✅ Done |
 | Bonus | Pincode serviceability check | ✅ Done |
-| Bonus | Hindi and Tamil native scripts | ✅ Done |
+| Bonus | Hindi (Devanagari) and Tamil native scripts | ✅ Done |
 | Bonus | Outbound voice | ❌ Out of scope |
 
 ## Setup & `.env.example`
