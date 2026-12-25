@@ -17,3 +17,5 @@ app:
   tms:
     base-url: http://localhost:0
     api-key: test-key
+  poller:
+    enabled: false

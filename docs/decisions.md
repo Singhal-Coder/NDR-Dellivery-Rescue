@@ -72,3 +72,14 @@ A living record of trade-offs and bug fixes. Add new entries; if a decision chan
 
 ## Open: "stop wasting my time" opts the customer out
 The pre-LLM check treats any standalone `stop` as an opt-out (ADR-005 lists the exceptions). The sample data labels "You people are useless idiots, stop wasting my time" as `close_politely`, in 4 of the 300 conversations. Those 4 fail in the eval whatever the model does. Changing this means choosing between a stricter opt-out rule and the risk of messaging someone who asked us to stop.
+
+## ADR-008: Ops console, simulator and poller (M5)
+**Status:** locked
+
+- **Takeover race:** the agent saves the whole conversation row after the model call, so a takeover clicked mid-turn would be reverted. Ops actions, simulator turns and reminders share an in-process lock per conversation. **Trade-off:** it holds for a single instance only, and `/api/eval` turns do not take it. Multiple instances would need a version column.
+- **Poller off by default:** `POLLER_ENABLED=true` turns on both the poller and reminders.
+- **Poller reach:** each cycle reads pages 1–2 of open NDRs and skips known AWBs. NDRs beyond the first 100 are reached only as earlier ones leave the open list.
+- **Metrics count shipments, not conversations.** `rescued_pct` is rescued / contacted. Rescued is read from successful TMS write jobs, because a later STOP overwrites a conversation's outcome. `resolved` includes returns (RTO). Confirmed: ops cares about unique shipments rescued.
+- **Authentication lives in the reverse proxy.** Accepted for the pilot: the app has none, and no Spring Security. The deployment **must** put Caddy `basic_auth` on `/api/ops/*` and `/api/chat/*`, and leave `/api/eval/*` and `/actuator/health` open for the grader. The backend port must not be reachable except through Caddy. There is no Caddyfile in the repo yet.
+- **Forwarded headers:** `server.forward-headers-strategy: native`. Without it, TLS ending at the proxy made the CORS check reject console POSTs with 403. Tomcat trusts these headers only from private or loopback addresses.
+- **Duplicated mapping:** `OpsService` maps an `NdrItem` to a `Shipment` as `EvalController` does. M4 code was left untouched; merge the two when it is next changed.

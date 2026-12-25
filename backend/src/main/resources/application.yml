@@ -1,3 +1,6 @@
+server:
+  forward-headers-strategy: native   # behind a TLS proxy, else console POSTs fail the CORS check
+
 spring:
   datasource:
     url: ${DB_URL:jdbc:mysql://localhost:3307/dellivery_ndr?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
@@ -30,3 +33,9 @@ app:
     base-url: ${TMS_BASE_URL:https://d2fx6o52qv8n2b.cloudfront.net}
     api-key: ${TMS_API_KEY:}
   eval-hooks-enabled: ${EVAL_HOOKS_ENABLED:false}
+  poller:
+    enabled: ${POLLER_ENABLED:false}   # true also turns on reminders
+    max-pages: 2                       # 100 NDRs a cycle, leaving TMS quota for chats and eval hooks
+    interval-ms: 60000
+  reminder:
+    timeout-minutes: 30
