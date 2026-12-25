@@ -22,7 +22,10 @@ import org.springframework.stereotype.Service;
 @Service
 public class LlmExtractorService {
 
-    private static final int MAX_HISTORY = 12;
+    // A longer history is cut to the opening message and the most recent ones.
+    private static final int MAX_HISTORY = 8;
+    private static final int RECENT_HISTORY = 7;
+    private static final String OMITTED = "[... earlier turns omitted; rely on current state and pending_action ...]";
 
     private static final String SYSTEM_PROMPT = """
             You help an Indian courier company recover a failed delivery by chatting with the customer.
@@ -33,6 +36,9 @@ public class LlmExtractorService {
             discount_or_refund, off_topic, unclear
             - confirm_yes / confirm_no: only when the state is AWAITING_CONFIRMATION and the customer accepts or
               rejects the pending action without changing it. If they change it, use the intent of the change.
+            - When state is AWAITING_CONFIRMATION and the customer agrees to the pending action in any wording or \
+            language, you MUST return intent = confirm_yes — NEVER re-emit rto, prepaid, reattempt, or \
+            address_update.
             - opt_out: only an explicit request to stop being messaged, such as "STOP", "unsubscribe" or
               "don't message me again".
             - abuse: insults or hostility without such an explicit request, such as "useless idiots",
@@ -112,13 +118,13 @@ public class LlmExtractorService {
                         String.join(", ", languages),
                         languages.contains("en") ? "en" : languages.getFirst());
         messages.add(new SystemMessage(SYSTEM_PROMPT + "\n" + brandStyle + "\n" + context));
-        for (Message m : history.subList(Math.max(0, history.size() - MAX_HISTORY), history.size())) {
-            if (m.getMaskedContent() == null) {
-                continue;
-            }
-            messages.add(m.getSender() == MessageSender.CUSTOMER
-                    ? new UserMessage(m.getMaskedContent())
-                    : new AssistantMessage(m.getMaskedContent()));
+        if (history.size() <= MAX_HISTORY) {
+            history.forEach(m -> append(messages, m));
+        } else {
+            append(messages, history.getFirst());
+            // A user message, because a system message would be moved out of its place in the transcript.
+            messages.add(new UserMessage(OMITTED));
+            history.subList(history.size() - RECENT_HISTORY, history.size()).forEach(m -> append(messages, m));
         }
         messages.add(new UserMessage(maskedText));
 
@@ -130,6 +136,15 @@ public class LlmExtractorService {
         // Gemini bills thinking tokens as output but reports them only in the total.
         int completion = Math.max(orZero(usage.getCompletionTokens()), orZero(usage.getTotalTokens()) - prompt);
         return new Extraction(response.entity(), prompt, completion);
+    }
+
+    private static void append(List<org.springframework.ai.chat.messages.Message> messages, Message m) {
+        if (m.getMaskedContent() == null) {
+            return;
+        }
+        messages.add(m.getSender() == MessageSender.CUSTOMER
+                ? new UserMessage(m.getMaskedContent())
+                : new AssistantMessage(m.getMaskedContent()));
     }
 
     private static int orZero(Integer value) {

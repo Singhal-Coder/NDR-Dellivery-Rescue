@@ -4,8 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -13,6 +15,7 @@ import static org.mockito.Mockito.when;
 import com.dellivery.ndr.domain.Conversation;
 import com.dellivery.ndr.domain.ConversationState;
 import com.dellivery.ndr.domain.Message;
+import com.dellivery.ndr.domain.MessageSender;
 import com.dellivery.ndr.domain.Shipment;
 import com.dellivery.ndr.domain.ShipmentTimeline;
 import com.dellivery.ndr.ops.BrandConfigService;
@@ -32,9 +35,16 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.ResponseEntity;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -130,14 +140,14 @@ class AgentOrchestratorTest {
         Conversation c = conversation();
         assertThat(c.getOutcome()).isEqualTo("reattempt");
         assertThat(c.getResolvedAt()).isNotNull();
-        assertThat(c.getInputTokens()).isEqualTo(2000);
-        assertThat(c.getOutputTokens()).isEqualTo(200);
-        assertThat(c.getEstimatedCostInr()).isEqualByComparingTo("0.0680");
+        assertThat(c.getInputTokens()).isEqualTo(1000);
+        assertThat(c.getOutputTokens()).isEqualTo(100);
+        assertThat(c.getEstimatedCostInr()).isEqualByComparingTo("0.0340");
         assertThat(messages.findByConversationIdOrderByCreatedAtAscIdAsc(id))
                 .extracting(Message::getMaskedContent)
                 .contains("kal subah, my number is [PHONE]");
         // The model was given the masked text only.
-        verify(llm, times(2)).extract(any(), any(), any(), any(), any(), eq("friendly"), eq(BrandConfigService.LANGUAGES));
+        verify(llm).extract(any(), any(), any(), any(), any(), eq("friendly"), eq(BrandConfigService.LANGUAGES));
         verify(llm).extract(any(), any(), any(), any(), eq("kal subah, my number is [PHONE]"), any(), any());
     }
 
@@ -364,6 +374,107 @@ class AgentOrchestratorTest {
         assertThat(conversation().getOutcome()).isEqualTo("no_reply");
         assertThat(agent.sendReminderIfStale(id).replies()).isEmpty();
         assertThat(events()).containsOnlyOnce("REMINDER_SENT").containsOnlyOnce("HANDED_TO_OPS");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Haan sahi hai", "हाँ, सही है", "ஆம், சரி", "  OK!  ", "ठीक   है।"})
+    void shortAffirmativeConfirmsWithoutTheModel(String yes) {
+        proposeRto();
+        written(new TmsWriteResponse(AWB, "RTO", null, null, null, null, false));
+
+        AgentReply reply = agent.handleCustomerMessage(id, yes);
+
+        assertThat(reply.state()).isEqualTo(ConversationState.RESOLVED);
+        verify(tmsWrites).executeWrite(any(), eq(new WriteCommand.Rto("Customer asked to return the shipment")));
+        verifyNoInteractions(llm);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"nahi", "இல்லை"})
+    void shortNegativeRejectsWithoutTheModel(String no) {
+        proposeRto();
+
+        AgentReply reply = agent.handleCustomerMessage(id, no);
+
+        assertThat(reply.state()).isEqualTo(ConversationState.AWAITING_REPLY);
+        assertThat(conversation().getPendingActionJson()).isNull();
+        verifyNoInteractions(llm, tmsWrites);
+    }
+
+    @Test
+    void longerConfirmationStillGoesToTheModel() {
+        proposeRto();
+        model(intent("confirm_yes"));
+        written(new TmsWriteResponse(AWB, "RTO", null, null, null, null, false));
+
+        agent.handleCustomerMessage(id, "Yes please send it tomorrow evening");
+
+        verify(llm).extract(any(), any(), any(), any(), eq("Yes please send it tomorrow evening"), any(), any());
+    }
+
+    @Test
+    void eleventhCustomerTurnEscalatesWithoutTheModel() {
+        model(intent("unclear"));
+        for (int i = 0; i < 10; i++) {
+            assertThat(agent.handleCustomerMessage(id, "hmm").state()).isEqualTo(ConversationState.AWAITING_REPLY);
+        }
+        clearInvocations(llm);
+
+        AgentReply reply = agent.handleCustomerMessage(id, "hmm");
+
+        assertThat(reply.state()).isEqualTo(ConversationState.ESCALATED);
+        assertThat(reply.replies()).singleElement().asString().contains("our team");
+        assertThat(conversation().getOutcome()).isEqualTo("max_turns_reached");
+        assertThat(events()).containsOnlyOnce("MAX_TURNS_ESCALATED");
+        assertThat(agent.handleCustomerMessage(id, "hmm").replies()).isEmpty();
+        verifyNoInteractions(llm, tmsWrites);
+    }
+
+    @Test
+    void historySentToTheModelIsTheOpeningPlusTheLastSeven() {
+        List<Message> eight = transcript(8);
+        assertThat(promptFor(eight)).containsExactly("m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "latest");
+
+        assertThat(promptFor(transcript(20))).containsExactly(
+                "m0", "[... earlier turns omitted; rely on current state and pending_action ...]",
+                "m13", "m14", "m15", "m16", "m17", "m18", "m19", "latest");
+    }
+
+    private void proposeRto() {
+        model(intent("rto"));
+        agent.handleCustomerMessage(id, "return it");
+        clearInvocations(llm);
+    }
+
+    private static List<Message> transcript(int size) {
+        return IntStream.range(0, size).mapToObj(i -> {
+            Message m = new Message();
+            m.setSender(i % 2 == 0 ? MessageSender.BOT : MessageSender.CUSTOMER);
+            m.setMaskedContent("m" + i);
+            return m;
+        }).toList();
+    }
+
+    /** The texts a real extractor sends after its system message, with the chat client mocked. */
+    @SuppressWarnings("unchecked")
+    private static List<String> promptFor(List<Message> history) {
+        ChatClient.Builder builder = mock(ChatClient.Builder.class);
+        ChatClient client = mock(ChatClient.class);
+        ChatClient.ChatClientRequestSpec request = mock(ChatClient.ChatClientRequestSpec.class);
+        ChatClient.CallResponseSpec call = mock(ChatClient.CallResponseSpec.class);
+        ChatResponse response = mock(ChatResponse.class, RETURNS_DEEP_STUBS);
+        ArgumentCaptor<List<org.springframework.ai.chat.messages.Message>> sent = ArgumentCaptor.forClass(List.class);
+        when(builder.build()).thenReturn(client);
+        when(client.prompt()).thenReturn(request);
+        when(request.messages(sent.capture())).thenReturn(request);
+        when(request.call()).thenReturn(call);
+        when(call.responseEntity(AgentTurnOutput.class))
+                .thenReturn(new ResponseEntity<>(response, intent("unclear")));
+
+        new LlmExtractorService(builder, new ClockConfig().istDateValidator())
+                .extract(history, ConversationState.AWAITING_REPLY, null, "OTHER", "latest", "friendly", List.of("en"));
+
+        return sent.getValue().stream().skip(1).map(org.springframework.ai.chat.messages.Message::getText).toList();
     }
 
     /** Moves the shipment to a brand of the test's own, so the seeded rows stay as they are. */

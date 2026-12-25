@@ -122,3 +122,14 @@ The pre-LLM check treats any standalone `stop` as an opt-out (ADR-005 lists the 
 - **Duplicated wording:** the templates are copied into `WriteRetryScheduler` because M9 left `AgentOrchestrator` untouched. A parity test covers every action and language; merge the two when the orchestrator is next changed.
 - **"stop wasting" is not a pre-LLM opt-out.** It goes to the model as abuse. **Trade-off:** if the model call fails on such a message, the customer gets the "didn't understand" reply instead of silence.
 - **Output guard:** `containsForbiddenPromise` also covers waivers, money back and verbatim leaks of the system prompt. A blocked reply is replaced by the fixed refusal. Paraphrased leaks and promises outside these patterns are not caught.
+
+## ADR-013: Confirmation handling and LLM cost bounds (M10)
+**Status:** locked
+
+- **Tier 1:** in `AWAITING_CONFIRMATION`, a reply that is exactly a known short yes or no (after lowercasing and removing punctuation and extra spaces) is handled with no model call. `STOP` is still checked first. Longer or unlisted wording goes to the model.
+- **Tier 2:** the system prompt tells the model to return `confirm_yes` for agreement in any wording or language, and never to re-emit the pending action's intent.
+- **Trade-off:** the fast-path does not detect language, so the reply stays in the conversation's current language.
+- **Sliding window:** above 8 earlier messages, the model gets the opening message, an "earlier turns omitted" marker and the last 7.
+- **Circuit breaker:** customer message 11 (`app.agent.max-customer-turns`, default 10) in `AWAITING_REPLY` or `AWAITING_CONFIRMATION` escalates with `max_turns_reached`, even if it is a "yes". The pending action is dropped.
+- **Why not summarise the middle turns:** summarising costs extra model calls and latency. A window plus a turn limit costs nothing and gives a fixed ₹ ceiling for these two states.
+- **Gap:** `WRITE_PENDING` is exempt, so its messages still reach the model without a limit. The window bounds the size of each call, not their number.

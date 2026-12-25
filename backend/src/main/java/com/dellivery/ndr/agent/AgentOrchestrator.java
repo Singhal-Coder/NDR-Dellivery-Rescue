@@ -53,6 +53,17 @@ public class AgentOrchestrator {
     private static final Pattern PINCODE = Pattern.compile("\\d{6}");
     private static final int MAX_MESSAGE_LENGTH = 4000;
 
+    // Whole replies only, as left by normalise(); anything else goes to the model.
+    private static final Set<String> AFFIRMATIVES = Set.of(
+            "yes", "yes correct", "correct", "ok", "okay", "confirm", "confirmed",
+            "haan", "ha", "haan sahi hai", "sahi hai", "theek hai",
+            "जी", "हाँ", "हाँ सही है", "सही है", "ठीक है",
+            "ஆம்", "ஆம் சரி", "சரி");
+    private static final Set<String> NEGATIVES = Set.of(
+            "no", "nope", "cancel", "nahi", "nahin", "galat", "नहीं", "गलत", "இல்லை", "தவறு");
+    private static final Pattern PUNCTUATION = Pattern.compile("[.,!?।]");
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+
     private final ConversationRepository conversations;
     private final MessageRepository messages;
     private final ShipmentRepository shipments;
@@ -66,6 +77,7 @@ public class AgentOrchestrator {
     private final CostCalculator costs;
     private final BrandConfigService brandConfigs;
     private final String opsContact;
+    private final int maxCustomerTurns;
     private final JsonMapper json = JsonMapper.builder().build();
 
     public AgentOrchestrator(
@@ -81,7 +93,8 @@ public class AgentOrchestrator {
             IstDateValidator dates,
             CostCalculator costs,
             BrandConfigService brandConfigs,
-            @Value("${app.agent.ops-contact:our support team}") String opsContact) {
+            @Value("${app.agent.ops-contact:our support team}") String opsContact,
+            @Value("${app.agent.max-customer-turns:10}") int maxCustomerTurns) {
         this.conversations = conversations;
         this.messages = messages;
         this.shipments = shipments;
@@ -95,6 +108,7 @@ public class AgentOrchestrator {
         this.costs = costs;
         this.brandConfigs = brandConfigs;
         this.opsContact = opsContact;
+        this.maxCustomerTurns = maxCustomerTurns;
     }
 
     /** Holds one turn's loaded rows. */
@@ -161,6 +175,21 @@ public class AgentOrchestrator {
             }
             default -> { }
         }
+        // A cost ceiling, so it comes before anything that could keep the conversation going. The history was
+        // read before this message was saved, hence the + 1.
+        long customerTurns = history.stream().filter(m -> m.getSender() == MessageSender.CUSTOMER).count() + 1;
+        if (customerTurns > maxCustomerTurns && c.getState() != ConversationState.WRITE_PENDING) {
+            return escalateForMaxTurns(turn);
+        }
+        if (c.getState() == ConversationState.AWAITING_CONFIRMATION) {
+            String normalised = normalise(rawText);
+            if (AFFIRMATIVES.contains(normalised)) {
+                return execute(turn);
+            }
+            if (NEGATIVES.contains(normalised)) {
+                return reject(turn);
+            }
+        }
 
         AgentTurnOutput out;
         try {
@@ -213,14 +242,30 @@ public class AgentOrchestrator {
             case "prepaid" -> propose(turn, PendingAction.of(WriteActionType.PREPAID_CONVERSION));
             case "rto" -> propose(turn, PendingAction.of(WriteActionType.RTO));
             case "confirm_yes" -> confirming ? execute(turn) : reply(turn, text(Key.ASK_CHOICE, turn.language()));
-            case "confirm_no" -> {
-                backToAwaitingReply(turn);
-                yield reply(turn, text(Key.ASK_CHOICE, turn.language()));
-            }
+            case "confirm_no" -> reject(turn);
             default -> confirming
                     ? reply(turn, confirmQuestion(turn, pending(turn)))
                     : reply(turn, modelReply(turn, out, Key.UNCLEAR));
         };
+    }
+
+    private AgentReply reject(Turn turn) {
+        backToAwaitingReply(turn);
+        return reply(turn, text(Key.ASK_CHOICE, turn.language()));
+    }
+
+    private static String normalise(String text) {
+        String stripped = PUNCTUATION.matcher(text.toLowerCase(Locale.ROOT)).replaceAll("");
+        return WHITESPACE.matcher(stripped).replaceAll(" ").strip();
+    }
+
+    private AgentReply escalateForMaxTurns(Turn turn) {
+        turn.conversation.setState(ConversationState.ESCALATED);
+        turn.conversation.setOutcome("max_turns_reached");
+        turn.conversation.setPendingActionJson(null);
+        save(turn);
+        event(turn, "MAX_TURNS_ESCALATED", TimelineActor.SYSTEM, Map.of("max_customer_turns", maxCustomerTurns));
+        return reply(turn, text(Key.HANDOFF, turn.language(), opsContact));
     }
 
     /** For the retry job: the same command, and so the same Idempotency-Key, as the customer's turn built. */
