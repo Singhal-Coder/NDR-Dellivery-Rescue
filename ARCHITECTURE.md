@@ -6,29 +6,53 @@ High-level design of NDR Rescue. Setup and status are in the [README](README.md)
 
 ## 1. System architecture
 
-```
-          Customer simulator / Ops console / Grader
-                            │ HTTPS :443 (:80 redirects)
-                            ▼
-┌───────────────────────── Caddy (auto-HTTPS) ──────────────────────────┐
-│ open:       /api/eval/*   /actuator/health                            │
-│ basic auth: /api/ops/*    /api/chat/*    /* (static React SPA)        │
-└───────────────────────────┬───────────────────────────────────────────┘
-                            ▼ :8080 (not published)
-┌──────────── Spring Boot 4.2.1 · Java 21 · Spring AI 2.1.1 ────────────┐
-│ EvalController          ChatController            OpsController       │
-│      │                        └──────── OpsService ──────┘            │
-│      ▼                                      │                         │
-│ AgentOrchestrator  ◄────────────────────────┘                         │
-│   state machine · PII scrubber · guardrails · LLM extractor ──────────┼──► Gemini
-│      │                                                                │    3.1 Flash-Lite
-│      ▼                                                                │
-│ TmsWriteService (idempotent jobs) ──► TmsClient (per-key limiter) ────┼──► Dellivery TMS
-│      ▲                                                                │
-│ NdrPollerService · ReminderSchedulerService · WriteRetryScheduler     │
-└───────────────────────────┬───────────────────────────────────────────┘
-                            ▼
-              MySQL 8 (Flyway V1 + V2, 6 tables)
+```mermaid
+flowchart TB
+    subgraph Client["Clients"]
+        Users["Ops Console / WhatsApp Simulator / Automated Grader"]
+    end
+
+    subgraph Edge["Caddy Reverse Proxy (Auto-HTTPS :443)"]
+        Open["Open: /api/eval/*, /actuator/health"]
+        Auth["Basic Auth: /api/ops/*, /api/chat/*, /* (React SPA)"]
+    end
+
+    subgraph App["Spring Boot 4.2.1 · Java 21 · Spring AI 2.1.1 (internal :8080)"]
+        Ctl["Controllers"]
+        Jobs["Schedulers: Poller, Reminder, WriteRetry"]
+        Ops["OpsService"]
+        Agent["AgentOrchestrator<br/>State Machine, PII Scrubber,<br/>Guardrails, LLM Extractor"]
+        Write["TmsWriteService"]
+        Tms["TmsClient<br/>(Per-Key 28 RPM Limiter)"]
+
+        Ctl --> Ops
+        Ctl --> Agent
+        Ops --> Agent
+        Jobs --> Ops
+        Jobs --> Agent
+        Jobs --> Write
+        Agent --> Write
+        Agent -->|"pincode check"| Tms
+        Ops -->|"NDR reads"| Tms
+        Write --> Tms
+        Ctl -->|"NDR lookup"| Tms
+        Jobs -->|"NDR poll"| Tms
+    end
+
+    subgraph External["External Services"]
+        Gemini["Gemini 3.1 Flash-Lite"]
+        Sandbox["Dellivery TMS Sandbox"]
+    end
+
+    DB[("MySQL 8 · Flyway V1+V2 · 6 tables")]
+
+    Users -->|"HTTPS"| Open
+    Users -->|"HTTPS"| Auth
+    Open --> Ctl
+    Auth --> Ctl
+    Agent --> Gemini
+    Tms --> Sandbox
+    App --> DB
 ```
 
 - **Frontend:** React, Vite, TypeScript, Tailwind v4: Ops Console, WhatsApp Simulator, Brand Config.
@@ -36,11 +60,38 @@ High-level design of NDR Rescue. Setup and status are in the [README](README.md)
 
 ## 2. Data model
 
-```
-shipments (awb) ──1:N── conversations (id) ──1:N── messages
-    │                        └──────────────1:N── tms_write_jobs
-    └──1:N── shipment_timeline        (by awb; no foreign key)
-    └ ─ ─ ── brand_configs            (by brand name; no foreign key)
+```mermaid
+erDiagram
+    shipments ||--o{ conversations : "has"
+    conversations ||--o{ messages : "contains"
+    conversations ||--o{ tms_write_jobs : "queues"
+    shipments ||..o{ shipment_timeline : "by awb, no FK"
+    brand_configs |o..o{ shipments : "by brand name, no FK"
+
+    shipments {
+        varchar awb PK
+        varchar brand
+    }
+    conversations {
+        varchar id PK
+        varchar awb FK
+    }
+    messages {
+        bigint id PK
+        varchar conversation_id FK
+    }
+    tms_write_jobs {
+        bigint id PK
+        varchar conversation_id FK
+        varchar idempotency_key UK
+    }
+    shipment_timeline {
+        bigint id PK
+        varchar awb
+    }
+    brand_configs {
+        varchar brand PK
+    }
 ```
 
 | Table | Key columns | Keys and indexes | Relationships |
@@ -58,24 +109,33 @@ Timestamps are UTC; IST is applied in business logic and display. JSON columns a
 
 ### State machine
 
-```
- start ──► AWAITING_REPLY ──── valid proposal ────► AWAITING_CONFIRMATION
-             ▲    ▲                                   │        │
-             │    └── "no", bad date or pincode, ─────┘        │ "yes"
-             │        blocked action                           ▼
-             │                                            TMS write
-             │                    ┌───────────────────────────┼───────────────────┐
-             │                    ▼                           ▼                   ▼
-             │                 RESOLVED                 WRITE_PENDING         ESCALATED
-             │                    ▲                  (429, 5xx, network)   (other 4xx)
-             │                    └── retry or "yes" ok ──────┤
-             │                                                └── change of mind, rejected,
-             │                                                    retries exhausted ──► ESCALATED
-             │
- AWAITING_REPLY ───────────────── one reminder, then silence ───────────────► ESCALATED
- AWAITING_REPLY | AWAITING_CONFIRMATION ── customer message 11 ─────────────► ESCALATED
- AWAITING_REPLY | AWAITING_CONFIRMATION | WRITE_PENDING ── abuse ───────────► CLOSED
- any state ── STOP (before the model) or opt_out intent ────────────────────► OPTED_OUT
+```mermaid
+stateDiagram-v2
+    [*] --> AWAITING_REPLY
+
+    AWAITING_REPLY --> AWAITING_CONFIRMATION : valid proposal
+    AWAITING_CONFIRMATION --> AWAITING_REPLY : "no", bad date/pincode, blocked action
+
+    AWAITING_CONFIRMATION --> RESOLVED : "yes" + TMS write OK
+    AWAITING_CONFIRMATION --> WRITE_PENDING : "yes" + 429/5xx/network
+    AWAITING_CONFIRMATION --> ESCALATED : "yes" + non-429 4xx
+
+    WRITE_PENDING --> RESOLVED : auto-retry or "yes" OK
+    WRITE_PENDING --> ESCALATED : retries exhausted / expired / rejected / change of mind
+
+    AWAITING_REPLY --> ESCALATED : 1 reminder + silence, or turn > 10
+    AWAITING_CONFIRMATION --> ESCALATED : turn > 10
+
+    AWAITING_REPLY --> CLOSED : abuse
+    AWAITING_CONFIRMATION --> CLOSED : abuse
+    WRITE_PENDING --> CLOSED : abuse
+
+    AWAITING_REPLY --> OPTED_OUT : STOP / opt_out
+    AWAITING_CONFIRMATION --> OPTED_OUT : STOP / opt_out
+    WRITE_PENDING --> OPTED_OUT : STOP / opt_out
+    RESOLVED --> OPTED_OUT : STOP
+    ESCALATED --> OPTED_OUT : STOP
+    CLOSED --> OPTED_OUT : STOP
 ```
 
 - An opted-out shipment never gets a conversation or another message.
