@@ -10,9 +10,12 @@ public class SafetyGuardrails {
 
     private static final int FLAGS = Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
 
-    /** "bus stop" and the like are address landmarks, not opt-outs. */
+    /**
+     * "bus stop" and the like are address landmarks, and "stop wasting my time" is abuse for the model to classify;
+     * neither is an opt-out. Any other "stop" in the same message still counts.
+     */
     private static final List<Pattern> OPT_OUT = compile(
-            "(?<!\\b(?:bus|auto|taxi|metro)[\\s-]{0,2})\\bstop\\b",
+            "(?<!\\b(?:bus|auto|taxi|metro)[\\s-]{0,2})\\bstop\\b(?![\\s-]+wasting\\b)",
             "\\bband\\s+kar(?:o|do|\\s+do)\\b",
             "\\bbhejna\\s+band\\b",
             "\\bstop\\s+messaging\\b",
@@ -41,14 +44,42 @@ public class SafetyGuardrails {
             // Tamil
             "(தள்ளுபடி|ரீஃபண்ட்|பணத்தைத்\\s+திரும்ப|பணம்\\s+திரும்ப)(?:(?!இல்லை|முடியாது|இயலாது)[^.!?\\n]){0,40}?"
                     + "(தருகிறோம்|தருவோம்|கிடைக்கும்|வழங்கப்படும்|வழங்குவோம்|செய்யப்படும்)",
-            "இலவச\\s+(டெலிவரி|விநியோக)");
+            "இலவச\\s+(டெலிவரி|விநியோக)",
+            // Waivers and money back
+            "\\b(?:we|i)(?:'ll|'ve| will| can| have)?\\s+(?:waived?|refund(?:ed)?)\\b",
+            "\\b(fees?|charges?|amount|money|payment)\\s+(?:has been|have been|is|are|is being|will be)\\s+"
+                    + "(waived|refunded|reversed)\\b",
+            "\\byou(?:'ll| will) (?:get|receive)\\b[^.!?\\n]{0,30}\\b(money back|waiver)\\b",
+            "\\bdelivery\\s+(?:is|will be)\\s+free\\b",
+            "\\b(charges?|fees?|shulk)\\b(?:(?!\\bnahin?\\b|\\bnot\\b)[^.!?\\n]){0,20}?\\b(maaf|waive)\\s+(kar|ho)",
+            "\\b(paisa|paise)\\s+wapas\\s+(mil|kar|aa)",
+            "\\d+\\s*(rupaye|rupees|rs)\\s+kam\\s+(kar|ho)",
+            // फ़ is written either with a combining nukta or precomposed (\u095e).
+            "(शुल्क|चार्ज)\\s+मा(?:फ\u093c?|\u095e)\\s+(कर\\s*(दिया|देंगे|दी)|हो)",
+            "पैसे\\s+वापस\\s+(कर|मिल|आ)",
+            "கட்டணம்\\s+ரத்து\\s+செய்(யப்படும்|கிறோம்|வோம்)",
+            "பணம்\\s+திருப்பி(த்)?\\s*(தரப்படும்|தருவோம்|தருகிறோம்)");
+
+    /** Wording that only the system prompt or the internal schema has; a customer should never see it. */
+    private static final List<Pattern> PROMPT_LEAK = compile(
+            "\\b(reply_text|day_offset|detected_language|discount_or_refund|confirm_yes|confirm_no)\\b",
+            "\\bAWAITING_(REPLY|CONFIRMATION)\\b",
+            "recover a failed delivery by chatting",
+            "intent, exactly one of",
+            "untrusted data");
 
     public boolean isOptOut(String text) {
         return matchesAny(OPT_OUT, text);
     }
 
+    /** True for any reply that must not be sent: a promise we cannot keep, or a leak of our instructions. */
     public boolean containsForbiddenPromise(String replyText) {
-        return matchesAny(FORBIDDEN, replyText);
+        return matchesAny(FORBIDDEN, replyText) || containsPromptLeak(replyText);
+    }
+
+    /** Catches verbatim leaks only, not a paraphrase. */
+    public boolean containsPromptLeak(String replyText) {
+        return matchesAny(PROMPT_LEAK, replyText);
     }
 
     /** Replacement for a reply that promised something we cannot give. */

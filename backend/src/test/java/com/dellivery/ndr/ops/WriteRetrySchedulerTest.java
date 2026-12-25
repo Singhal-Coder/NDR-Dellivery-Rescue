@@ -8,12 +8,21 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.dellivery.ndr.agent.AgentOrchestrator;
+import com.dellivery.ndr.agent.CostCalculator;
 import com.dellivery.ndr.agent.IstDateValidator;
+import com.dellivery.ndr.agent.LlmExtractorService;
+import com.dellivery.ndr.agent.PiiScrubberService;
+import com.dellivery.ndr.agent.SafetyGuardrails;
+import com.dellivery.ndr.agent.AgentTurnOutput;
 import com.dellivery.ndr.domain.Conversation;
 import com.dellivery.ndr.domain.ConversationState;
+import com.dellivery.ndr.domain.Message;
+import com.dellivery.ndr.domain.MessageSender;
 import com.dellivery.ndr.domain.Shipment;
 import com.dellivery.ndr.domain.ShipmentTimeline;
 import com.dellivery.ndr.repository.ConversationRepository;
+import com.dellivery.ndr.repository.MessageRepository;
 import com.dellivery.ndr.repository.ShipmentRepository;
 import com.dellivery.ndr.repository.ShipmentTimelineRepository;
 import com.dellivery.ndr.repository.TmsWriteJobRepository;
@@ -31,6 +40,8 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -50,7 +61,16 @@ import org.springframework.transaction.annotation.Transactional;
 @ActiveProfiles("test")
 @TestPropertySource(properties = "app.poller.enabled=true")
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@Import({WriteRetryScheduler.class, TmsWriteService.class, WriteRetrySchedulerTest.ClockConfig.class})
+@Import({
+    WriteRetryScheduler.class,
+    TmsWriteService.class,
+    AgentOrchestrator.class,
+    PiiScrubberService.class,
+    SafetyGuardrails.class,
+    CostCalculator.class,
+    BrandConfigService.class,
+    WriteRetrySchedulerTest.ClockConfig.class
+})
 class WriteRetrySchedulerTest {
 
     private static final String AWB = "AWBR001";
@@ -69,9 +89,12 @@ class WriteRetrySchedulerTest {
     @Autowired ConversationRepository conversations;
     @Autowired ShipmentTimelineRepository timeline;
     @Autowired TmsWriteJobRepository jobs;
+    @Autowired MessageRepository messages;
+    @Autowired AgentOrchestrator agent;
 
     @MockitoBean TmsClient tmsClient;
     @MockitoBean OpsService ops;
+    @MockitoBean LlmExtractorService llm;
 
     @BeforeEach
     void setUp() {
@@ -82,6 +105,7 @@ class WriteRetrySchedulerTest {
     @AfterEach
     void cleanUp() {
         jobs.deleteAll();
+        messages.deleteAll();
         timeline.deleteAll();
         conversations.deleteAll();
         shipments.deleteAll();
@@ -106,6 +130,59 @@ class WriteRetrySchedulerTest {
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
         verify(tmsClient, times(2)).write(anyString(), anyString(), any(), keys.capture());
         assertThat(keys.getAllValues().get(1)).isEqualTo(keys.getAllValues().get(0));
+        assertThat(botMessages(id)).containsExactly("Done. The parcel will be returned.");
+        assertThat(events()).containsOnlyOnce("BOT_MSG");
+
+        scheduler.retryPendingWrites();
+        assertThat(botMessages(id)).hasSize(1);
+    }
+
+    @Test
+    void prepaidRetrySendsThePaymentLink() {
+        String id = pending("{\"type\":\"PREPAID_CONVERSION\"}");
+        succeed("https://pay.example/retry");
+
+        scheduler.retryPendingWrites();
+
+        assertThat(botMessages(id)).containsExactly("Please pay using this link: https://pay.example/retry");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "{\"type\":\"REATTEMPT\",\"date\":\"2026-12-26\",\"slot\":\"morning\"}|",
+        "{\"type\":\"REATTEMPT\",\"date\":\"2026-12-26\",\"slot\":\"evening\"}|",
+        "{\"type\":\"ADDRESS_UPDATE\",\"line1\":\"7 Lake View\",\"city\":\"Pune\",\"pincode\":\"411021\"}|",
+        "{\"type\":\"PREPAID_CONVERSION\"}|https://pay.example/x",
+        "{\"type\":\"PREPAID_CONVERSION\"}|",
+        "{\"type\":\"RTO\"}|"
+    })
+    void retryWordingMatchesTheOrchestratorInEveryLanguage(String action, String link) {
+        succeed(link);
+        for (String language : List.of("en", "hi", "hinglish", "ta")) {
+            when(llm.extract(any(), any(), any(), any(), any(), any(), any()))
+                    .thenReturn(new LlmExtractorService.Extraction(
+                            new AgentTurnOutput("confirm_yes", language, null, null, "ok"), 1, 1));
+            String expected = agent.handleCustomerMessage(pending(action, language), "yes").replies().getFirst();
+            String retried = pending(action, language);
+
+            scheduler.retryPendingWrites();
+
+            assertThat(botMessages(retried)).as(language).containsExactly(expected);
+        }
+    }
+
+    @Test
+    void optedOutShipmentGetsNoConfirmation() {
+        String id = pending("{\"type\":\"RTO\"}");
+        Shipment s = shipments.findById(AWB).orElseThrow();
+        s.setOptedOut(true);
+        shipments.save(s);
+        succeed(null);
+
+        scheduler.retryPendingWrites();
+
+        assertThat(conversation(id).getState()).isEqualTo(ConversationState.RESOLVED);
+        assertThat(botMessages(id)).isEmpty();
     }
 
     @Test
@@ -168,13 +245,31 @@ class WriteRetrySchedulerTest {
         }
     }
 
+    private void succeed(String paymentLink) {
+        when(tmsClient.write(anyString(), anyString(), any(), anyString()))
+                .thenReturn(new TmsClient.WriteOutcome(
+                        new TmsWriteResponse(AWB, "NDR", null, null, null, paymentLink, false), 1, false));
+    }
+
+    private List<String> botMessages(String id) {
+        return messages.findByConversationIdOrderByCreatedAtAscIdAsc(id).stream()
+                .filter(m -> m.getSender() == MessageSender.BOT)
+                .map(Message::getContent)
+                .toList();
+    }
+
     private String pending(String action) {
+        return pending(action, "en");
+    }
+
+    private String pending(String action, String language) {
         Conversation c = new Conversation();
         c.setId(UUID.randomUUID().toString());
         c.setAwb(AWB);
         c.setTmsApiKey("tenant-key");
         c.setState(ConversationState.WRITE_PENDING);
         c.setPendingActionJson(action);
+        c.setLanguage(language);
         return conversations.save(c).getId();
     }
 

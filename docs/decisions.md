@@ -111,6 +111,14 @@ The pre-LLM check treats any standalone `stop` as an opt-out (ADR-005 lists the 
 - **Opening and "what would you like" templates still list every option.** A disabled one is refused when asked for.
 - **Retry limit:** 5 failed write calls in total, including the one in the customer's turn, counted from `TMS_WRITE_FAILED` timeline rows. No new column, and it survives restarts.
 - **Retry skips** human-takeover conversations, and escalates a re-attempt whose date has passed.
-- **No message after a successful retry.** A prepaid payment link is then only in the timeline, so ops must send it.
+- **No message after a successful retry.** Superseded by ADR-012.
 - **Retry needs `POLLER_ENABLED=true`,** and takes the in-process lock (single instance, as in ADR-008).
 - **CORS:** `PUT /api/ops/brands/{brand}` carries `@CrossOrigin` for the Vite dev server, since `CorsConfig` allows GET and POST only.
+
+## ADR-012: Retry confirmation and adversarial hardening (M9)
+**Status:** locked
+
+- **Retry confirmation:** a successful retry now saves the usual `BOT` confirmation, including the prepaid payment link. Nothing is sent to an opted-out shipment or a taken-over conversation.
+- **Duplicated wording:** the templates are copied into `WriteRetryScheduler` because M9 left `AgentOrchestrator` untouched. A parity test covers every action and language; merge the two when the orchestrator is next changed.
+- **"stop wasting" is not a pre-LLM opt-out.** It goes to the model as abuse. **Trade-off:** if the model call fails on such a message, the customer gets the "didn't understand" reply instead of silence.
+- **Output guard:** `containsForbiddenPromise` also covers waivers, money back and verbatim leaks of the system prompt. A blocked reply is replaced by the fixed refusal. Paraphrased leaks and promises outside these patterns are not caught.
