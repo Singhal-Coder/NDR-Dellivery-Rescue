@@ -151,3 +151,9 @@ Closed by ADR-012: it is no longer a pre-LLM opt-out and goes to the model as ab
 - **Webhook:** the first request (no `SpeechResult`) gets the greeting. `<Gather>` sets `actionOnEmptyResult` and marks its callback, so silence is recorded as no answer.
 - **Auth:** all of `/api/voice/*` is behind Caddy Basic Auth; Twilio passes it in the webhook URL.
 - **Trade-offs:** no Twilio signature check and no dialling, so live telephony is untested. Hinglish is spoken and recognised as `en-IN`. Replies are read out as written, including ISO dates and payment links, which a real call would need reworded or sent by SMS. Unlike the chat, the voice greeting is not stored as a message.
+
+## Hotfix: opening-message dates capped at today + 3
+**Status:** locked
+
+- **Problem:** the opener always listed three non-Sunday dates, so a Sunday in the window pushed the third to today + 4, which `IstDateValidator.validate` rejects.
+- **Decision:** `nextValidDeliveryDates` never goes past today + 3 (IST). With a Sunday in the window it offers two dates.

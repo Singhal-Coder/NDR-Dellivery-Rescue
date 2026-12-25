@@ -50,10 +50,15 @@ public class IstDateValidator {
                 : new Valid(date);
     }
 
-    /** The next {@code count} deliverable dates, starting tomorrow. */
+    /**
+     * Up to {@code count} deliverable dates from tomorrow, never past today + {@link #MAX_DAY_OFFSET}, so every
+     * date offered is one {@link #validate} accepts. A Sunday inside that window means fewer dates.
+     */
     public List<LocalDate> nextValidDeliveryDates(int count) {
+        LocalDate today = today();
+        LocalDate last = today.plusDays(MAX_DAY_OFFSET);
         List<LocalDate> dates = new ArrayList<>();
-        for (LocalDate date = today().plusDays(1); dates.size() < count; date = date.plusDays(1)) {
+        for (LocalDate date = today.plusDays(1); dates.size() < count && !date.isAfter(last); date = date.plusDays(1)) {
             if (date.getDayOfWeek() != DayOfWeek.SUNDAY) {
                 dates.add(date);
             }

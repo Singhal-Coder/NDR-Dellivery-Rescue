@@ -117,7 +117,8 @@ class AgentOrchestratorTest {
     void openingMessageOffersNonSundayDates() {
         assertThat(messages.findByConversationIdOrderByCreatedAtAscIdAsc(id)).singleElement()
                 .extracting(Message::getContent).asString()
-                .contains("2026-12-26", "2026-12-28", "2026-12-29", "Morning, afternoon or evening")
+                .contains("2026-12-26", "2026-12-28", "Morning, afternoon or evening")
+                .doesNotContain("2026-12-29")
                 .doesNotContain("2026-12-27");
         assertThat(events()).contains("AGENT_STARTED");
     }

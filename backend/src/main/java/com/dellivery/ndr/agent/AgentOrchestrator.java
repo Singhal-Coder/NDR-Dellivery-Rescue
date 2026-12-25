@@ -620,7 +620,8 @@ public class AgentOrchestrator {
     private String opening(Turn turn) {
         Shipment s = turn.shipment;
         Key key = switch (s.getReasonCode()) {
-            case "CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED" -> Key.OPEN_SCHEDULE;
+            case "CUSTOMER_NOT_REACHABLE" -> Key.OPEN_SCHEDULE;
+            case "FUTURE_DELIVERY_REQUESTED" -> Key.OPEN_FUTURE;
             case "ADDRESS_ISSUE" -> Key.OPEN_ADDRESS;
             case "CUSTOMER_REFUSED" -> Key.OPEN_REFUSED;
             case "COD_NOT_READY" -> Key.OPEN_COD;
@@ -675,30 +676,35 @@ public class AgentOrchestrator {
     /** Fixed wording per language: en, hi, hinglish, ta. */
     private enum Key {
         OPEN_SCHEDULE(
-                "Hi, we couldn't deliver your %s order. Which day works for you: %s? Morning, afternoon or evening? Reply STOP to opt out.",
-                "नमस्ते, हम आपका %s ऑर्डर डिलीवर नहीं कर पाए। कौन सा दिन ठीक रहेगा: %s? सुबह, दोपहर या शाम? संदेश बंद करने के लिए STOP भेजें।",
-                "Hi, aapka %s order deliver nahi ho paya. Kaunsa din theek rahega: %s? Morning, afternoon ya evening? Messages band karne ke liye STOP bhejein.",
-                "வணக்கம், உங்கள் %s ஆர்டரை டெலிவரி செய்ய முடியவில்லை. எந்த நாள் வசதி: %s? காலை, மதியம் அல்லது மாலை? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
+                "Hi, we couldn't deliver your %s order today as we couldn't reach you. We can re-attempt delivery on another day—which works for you: %s? Morning, afternoon or evening? Reply STOP to opt out.",
+                "नमस्ते, आपसे संपर्क न हो पाने के कारण आज आपका %s ऑर्डर डिलीवर नहीं हो सका। हम किसी और दिन दोबारा डिलीवरी कर सकते हैं—आपके लिए कौन सा दिन ठीक रहेगा: %s? सुबह, दोपहर या शाम? संदेश बंद करने के लिए STOP भेजें।",
+                "Hi, aapse contact nahi ho paya, isliye aaj aapka %s order deliver nahi ho saka. Hum kisi aur din dobara delivery kar sakte hain—aapke liye kaunsa din theek rahega: %s? Morning, afternoon ya evening? Messages band karne ke liye STOP bhejein.",
+                "வணக்கம், உங்களைத் தொடர்புகொள்ள முடியாததால் இன்று உங்கள் %s ஆர்டரை டெலிவரி செய்ய முடியவில்லை. வேறொரு நாளில் மீண்டும் டெலிவரி செய்யலாம்—உங்களுக்கு எந்த நாள் வசதி: %s? காலை, மதியம் அல்லது மாலை? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
+        OPEN_FUTURE(
+                "Hi, your %s order wasn't delivered as a later delivery was requested. Let's pick the day—which works for you: %s? Morning, afternoon or evening? Reply STOP to opt out.",
+                "नमस्ते, बाद में डिलीवरी का अनुरोध होने के कारण आपका %s ऑर्डर अभी डिलीवर नहीं किया गया। चलिए दिन तय कर लेते हैं—आपके लिए कौन सा दिन ठीक रहेगा: %s? सुबह, दोपहर या शाम? संदेश बंद करने के लिए STOP भेजें।",
+                "Hi, baad mein delivery ki request thi, isliye aapka %s order abhi deliver nahi kiya gaya. Chaliye din tay kar lete hain—aapke liye kaunsa din theek rahega: %s? Morning, afternoon ya evening? Messages band karne ke liye STOP bhejein.",
+                "வணக்கம், பின்னர் டெலிவரி செய்யுமாறு கோரப்பட்டதால் உங்கள் %s ஆர்டர் இன்னும் டெலிவரி செய்யப்படவில்லை. நாளை முடிவு செய்வோம்—உங்களுக்கு எந்த நாள் வசதி: %s? காலை, மதியம் அல்லது மாலை? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
         OPEN_ADDRESS(
-                "Hi, we couldn't find the address for your %s order. Please send the full address with a landmark and 6-digit pincode. Reply STOP to opt out.",
-                "नमस्ते, आपके %s ऑर्डर का पता नहीं मिल पाया। कृपया पूरा पता, लैंडमार्क और 6 अंकों का पिनकोड भेजें। संदेश बंद करने के लिए STOP भेजें।",
-                "Hi, aapke %s order ka address nahi mil paya. Please pura address, landmark aur 6-digit pincode bhejein. Messages band karne ke liye STOP bhejein.",
-                "வணக்கம், உங்கள் %s ஆர்டரின் முகவரியைக் கண்டுபிடிக்க முடியவில்லை. முழு முகவரி, அடையாளக் குறி மற்றும் 6 இலக்க பின்கோடை அனுப்பவும். செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
+                "Hi, we couldn't deliver your %s order because we had trouble finding your address. Could you send us the full address with a landmark and 6-digit pincode? Reply STOP to opt out.",
+                "नमस्ते, पता ढूँढने में दिक्कत होने के कारण आपका %s ऑर्डर डिलीवर नहीं हो सका। क्या आप लैंडमार्क और 6 अंकों के पिनकोड के साथ पूरा पता भेज सकते हैं? संदेश बंद करने के लिए STOP भेजें।",
+                "Hi, address dhoondhne mein dikkat hui, isliye aapka %s order deliver nahi ho saka. Kya aap landmark aur 6-digit pincode ke saath pura address bhej sakte hain? Messages band karne ke liye STOP bhejein.",
+                "வணக்கம், உங்கள் முகவரியைக் கண்டுபிடிப்பதில் சிரமம் ஏற்பட்டதால் உங்கள் %s ஆர்டரை டெலிவரி செய்ய முடியவில்லை. அடையாளக் குறி மற்றும் 6 இலக்க பின்கோடுடன் முழு முகவரியை அனுப்ப முடியுமா? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
         OPEN_REFUSED(
-                "Hi, your %s order was marked as refused. Would you like another delivery attempt, or should we return it? Reply STOP to opt out.",
-                "नमस्ते, आपका %s ऑर्डर अस्वीकार दर्ज हुआ है। दोबारा डिलीवरी चाहिए या वापस भेज दें? संदेश बंद करने के लिए STOP भेजें।",
-                "Hi, aapka %s order refused mark hua hai. Dobara delivery chahiye ya return kar dein? Messages band karne ke liye STOP bhejein.",
-                "வணக்கம், உங்கள் %s ஆர்டர் மறுக்கப்பட்டதாகப் பதிவாகியுள்ளது. மீண்டும் டெலிவரி வேண்டுமா, அல்லது திருப்பி அனுப்பலாமா? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
+                "Hi, your %s order couldn't be delivered as it was marked as refused at the doorstep. Would you like us to try again, or should we return it? Reply STOP to opt out.",
+                "नमस्ते, डिलीवरी के समय अस्वीकार दर्ज होने के कारण आपका %s ऑर्डर डिलीवर नहीं हो सका। क्या हम दोबारा कोशिश करें, या इसे वापस भेज दें? संदेश बंद करने के लिए STOP भेजें।",
+                "Hi, delivery ke time refused mark hone ki wajah se aapka %s order deliver nahi ho saka. Kya hum dobara try karein, ya ise return kar dein? Messages band karne ke liye STOP bhejein.",
+                "வணக்கம், டெலிவரியின்போது மறுக்கப்பட்டதாகப் பதிவானதால் உங்கள் %s ஆர்டரை டெலிவரி செய்ய முடியவில்லை. மீண்டும் முயற்சிக்கட்டுமா, அல்லது திருப்பி அனுப்பலாமா? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
         OPEN_COD(
-                "Hi, your %s order couldn't be delivered because the cash wasn't ready. Would you like to pay online, or pick another day? Reply STOP to opt out.",
-                "नमस्ते, नकद तैयार न होने से आपका %s ऑर्डर डिलीवर नहीं हो पाया। ऑनलाइन भुगतान करेंगे या कोई और दिन चुनेंगे? संदेश बंद करने के लिए STOP भेजें।",
-                "Hi, cash ready nahi hone se aapka %s order deliver nahi hua. Online pay karenge ya koi aur din? Messages band karne ke liye STOP bhejein.",
-                "வணக்கம், பணம் தயாராக இல்லாததால் உங்கள் %s ஆர்டர் டெலிவரி ஆகவில்லை. ஆன்லைனில் செலுத்துகிறீர்களா, அல்லது வேறு நாள் வேண்டுமா? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
+                "Hi, we couldn't deliver your %s order because the cash wasn't ready at the time. You can pay online, or we can come another day—which would you prefer? Reply STOP to opt out.",
+                "नमस्ते, उस समय नकद तैयार न होने के कारण आपका %s ऑर्डर डिलीवर नहीं हो सका। आप ऑनलाइन भुगतान कर सकते हैं, या हम किसी और दिन आ सकते हैं—आप क्या पसंद करेंगे? संदेश बंद करने के लिए STOP भेजें।",
+                "Hi, us time cash ready nahi tha, isliye aapka %s order deliver nahi ho saka. Aap online pay kar sakte hain, ya hum kisi aur din aa sakte hain—aap kya chahenge? Messages band karne ke liye STOP bhejein.",
+                "வணக்கம், அந்த நேரத்தில் பணம் தயாராக இல்லாததால் உங்கள் %s ஆர்டரை டெலிவரி செய்ய முடியவில்லை. நீங்கள் ஆன்லைனில் பணம் செலுத்தலாம், அல்லது நாங்கள் வேறொரு நாள் வரலாம்—எது உங்களுக்கு வசதி? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
         OPEN_OTHER(
-                "Hi, we couldn't deliver your %s order. Would you like another delivery attempt, or should we return it? Reply STOP to opt out.",
-                "नमस्ते, हम आपका %s ऑर्डर डिलीवर नहीं कर पाए। दोबारा डिलीवरी चाहिए या वापस भेज दें? संदेश बंद करने के लिए STOP भेजें।",
-                "Hi, aapka %s order deliver nahi ho paya. Dobara delivery chahiye ya return kar dein? Messages band karne ke liye STOP bhejein.",
-                "வணக்கம், உங்கள் %s ஆர்டரை டெலிவரி செய்ய முடியவில்லை. மீண்டும் டெலிவரி வேண்டுமா, அல்லது திருப்பி அனுப்பலாமா? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
+                "Hi, we weren't able to complete the delivery of your %s order. Would you like us to try again, or should we return it? Reply STOP to opt out.",
+                "नमस्ते, हम आपके %s ऑर्डर की डिलीवरी पूरी नहीं कर सके। क्या हम दोबारा कोशिश करें, या इसे वापस भेज दें? संदेश बंद करने के लिए STOP भेजें।",
+                "Hi, hum aapke %s order ki delivery poori nahi kar sake. Kya hum dobara try karein, ya ise return kar dein? Messages band karne ke liye STOP bhejein.",
+                "வணக்கம், உங்கள் %s ஆர்டரின் டெலிவரியை எங்களால் முடிக்க முடியவில்லை. மீண்டும் முயற்சிக்கட்டுமா, அல்லது திருப்பி அனுப்பலாமா? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
         ASK_DATE(
                 "We can deliver within the next 3 days, except Sunday. Which works: %s? Morning, afternoon or evening?",
                 "हम अगले 3 दिनों में डिलीवरी कर सकते हैं, रविवार को छोड़कर। कौन सा ठीक है: %s? सुबह, दोपहर या शाम?",

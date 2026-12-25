@@ -15,7 +15,7 @@ The model reads the customer's message; Java owns every state change, business r
 | AI cost per rescued shipment | **₹0.0550** against a ₹10 ceiling (₹10.0594 total across 183 rescued shipments) |
 | Adversarial and prompt-injection suite (live model) | **10/10 passed**, plus 43 offline deterministic safety tests |
 | Live red-team audit (EC2) | **13/13 vectors passed** (7 API, 6 headed browser) |
-| Offline test suite (`mvn test`) | **198 run, 0 failures, 12 skipped** (10 live adversarial, 2 eval harness runs) |
+| Offline test suite (`mvn test`) | **200 run, 0 failures, 12 skipped** (10 live adversarial, 2 eval harness runs) |
 
 The 300-conversation run uses the provided sample set, and the 40-conversation held-out set is author-written unseen wording, not an independent blind set. Latency is server-side agent time with a mocked TMS. Details: [eval report](docs/eval_report.md).
 

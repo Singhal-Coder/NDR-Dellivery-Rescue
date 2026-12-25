@@ -6,6 +6,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class IstDateValidatorTest {
@@ -42,6 +43,18 @@ class IstDateValidatorTest {
     @Test
     void nextDatesSkipSunday() {
         assertThat(dates.nextValidDeliveryDates(3)).containsExactly(
-                LocalDate.of(2026, 12, 26), LocalDate.of(2026, 12, 28), LocalDate.of(2026, 12, 29));
+                LocalDate.of(2026, 12, 26), LocalDate.of(2026, 12, 28));
+    }
+
+    @Test
+    void fridayAndSaturdayOpenersNeverOfferBeyondThreeDays() {
+        assertThat(openerOn("2026-12-25T06:00:00Z")).containsExactly(
+                LocalDate.of(2026, 12, 26), LocalDate.of(2026, 12, 28));
+        assertThat(openerOn("2026-12-26T06:00:00Z")).containsExactly(
+                LocalDate.of(2026, 12, 28), LocalDate.of(2026, 12, 29));
+    }
+
+    private static List<LocalDate> openerOn(String instant) {
+        return new IstDateValidator(Clock.fixed(Instant.parse(instant), ZoneOffset.UTC)).nextValidDeliveryDates(3);
     }
 }
