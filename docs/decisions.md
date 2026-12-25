@@ -141,3 +141,13 @@ Closed by ADR-012: it is no longer a pre-LLM opt-out and goes to the model as ab
 - **Decision:** the model gets a copy with `line1` as `[ADDRESS]`. The same street is also masked in the history and latest message, because a new address is not on file and the shipment-based mask misses it. The stored action and the TMS write are unchanged.
 - **Token meaning:** while amending a pending address, `[ADDRESS]` or a missing `line1` from the model means the pending street. If the customer's message named the address on file, it means that one.
 - **Trade-off:** masking matches the exact stored text, ignoring case. A differently worded copy in the history is not caught. A new address is still sent when the customer types it, and again in history once it is no longer pending.
+
+## ADR-015: Decoupled voice adapter and no-action-taken guard
+**Status:** locked
+
+- **Decision:** voice is a thin adapter (`VoiceController`) over the existing agent. Speech-to-text and text-to-speech stay at the edge: the browser's Web Speech API, or Twilio `<Gather>` and `<Say>` returned as TwiML. No vendor SDK.
+- **No action taken:** `no_answer`, `hung_up` or a blank transcript never reaches the model or the TMS, so silence cannot become an RTO. The conversation is unchanged, except that one whose reminder was already sent goes to ops.
+- **Pending confirmation:** a new call repeats the pending question instead of the greeting, so a "yes" cannot confirm something the caller did not hear.
+- **Webhook:** the first request (no `SpeechResult`) gets the greeting. `<Gather>` sets `actionOnEmptyResult` and marks its callback, so silence is recorded as no answer.
+- **Auth:** all of `/api/voice/*` is behind Caddy Basic Auth; Twilio passes it in the webhook URL.
+- **Trade-offs:** no Twilio signature check and no dialling, so live telephony is untested. Hinglish is spoken and recognised as `en-IN`. Replies are read out as written, including ISO dates and payment links, which a real call would need reworded or sent by SMS. Unlike the chat, the voice greeting is not stored as a message.

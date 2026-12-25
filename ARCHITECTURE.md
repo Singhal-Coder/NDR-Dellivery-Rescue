@@ -157,6 +157,19 @@ stateDiagram-v2
 | Discounts and refunds | May be asked | Fixed refusal; guardrail on model-written replies |
 | State changes and TMS writes | None | All of them |
 
+### Outbound voice fallback
+
+`VoiceController` turns speech into ordinary agent turns, so masking, `STOP`, dates, pincodes, confirmation, brand config and idempotent writes are the same code as chat. The browser simulator (Web Speech API) and the TwiML webhook are two front ends to it.
+
+| Call outcome | What happens |
+|---|---|
+| Speech heard | `AgentOrchestrator.handleCustomerMessage`, under the chat's conversation lock |
+| No answer, hang-up or silence | No model call, no TMS write; `VOICE_CALL_NO_ANSWER` on the timeline; a pending action stays unconfirmed |
+| Same, after the reminder was already sent | `ESCALATED` to ops |
+| Opted-out customer | No call: `409`, nothing logged |
+
+A call starting while an answer is pending repeats the pending question, so a spoken "yes" answers something the caller heard.
+
 ## 4. Key architectural trade-offs
 
 ### One Gemini 3.1 Flash-Lite model, not a JEV + LLM hybrid

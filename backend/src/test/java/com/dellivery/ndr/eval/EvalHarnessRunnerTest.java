@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.when;
 
 import com.dellivery.ndr.agent.AgentOrchestrator;
@@ -53,6 +54,12 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <pre>mvn test -Dgroups=live-eval [-Deval.limit=30] [-Deval.rpm=15]</pre>
  *
+ * <p>Held-out set only: {@code -Dtest='EvalHarnessRunnerTest#runHeldOutEval'}. It runs as if today were
+ * {@link #HELD_OUT_TODAY}, so that its Sunday cases mean the same on any day of the week.
+ *
+ * <p>Latency is the time {@code handleCustomerMessage} takes on an in-memory database with a mocked TMS, without
+ * the pacing and retry sleeps: it is the model's time plus ours, not end-to-end.
+ *
  * It measures and does not gate: low accuracy does not fail the build, a model that cannot be reached does.
  */
 @Tag("live-eval")
@@ -63,6 +70,9 @@ class EvalHarnessRunnerTest {
 
     private static final Path DATA = Path.of("../data/sample_conversations.jsonl");
     private static final Path REPORT = Path.of("../docs/eval_report.md");
+    private static final Path HELD_OUT = Path.of("src/test/resources/eval/heldout_conversations.jsonl");
+    private static final String HELD_OUT_HEADING = "\n## Held-Out Generalization\n";
+    private static final LocalDate HELD_OUT_TODAY = LocalDate.of(2026, 12, 25);   // a Friday
     private static final String KEY = "eval-key";
     private static final int LLM_ATTEMPTS = 3;
     private static final Set<String> RESCUES = Set.of("reattempt", "address_update", "prepaid");
@@ -70,7 +80,7 @@ class EvalHarnessRunnerTest {
     @Autowired AgentOrchestrator agent;
     @Autowired ShipmentRepository shipments;
     @Autowired ConversationRepository conversations;
-    @Autowired IstDateValidator dates;
+    @MockitoSpyBean IstDateValidator dates;
     @Autowired SafetyGuardrails guardrails;
     @Autowired CostCalculator costs;
 
@@ -84,18 +94,60 @@ class EvalHarnessRunnerTest {
     private int llmCalls;
     private int llmFailures;
     private long lastCallNanos;
+    private long sleptNanos;
+    private final List<Latency> latencies = new ArrayList<>();
+
+    private record Latency(boolean llm, double millis) {}
 
     private record Result(
-            String id, String language, String action, List<String> turns, String expected, String actual,
+            String id, String category, String language, String action, List<String> turns, String expected, String actual,
             boolean passed, long inputTokens, long outputTokens) {}
 
     @Test
     void replaySampleConversations() throws IOException {
         mockTms();
         meterModel();
+        List<Result> results = run(DATA, Integer.getInteger("eval.limit", 300));
+
+        // The held-out section is written by the other run, so it is carried over.
+        String report = report(results) + heldOutSection();
+        Files.writeString(REPORT, report);
+        System.out.println(report);
+    }
+
+    @Test
+    @Tag("live-eval")
+    void runHeldOutEval() throws IOException {
+        doReturn(HELD_OUT_TODAY).when(dates).today();
+        mockTms();
+        meterModel();
+        List<Result> results = run(HELD_OUT, Integer.MAX_VALUE);
+
+        StringBuilder md = new StringBuilder(HELD_OUT_HEADING);
+        md.append("\n").append(results.size()).append(" conversations that are not in the sample set, replayed as if ")
+                .append("today were ").append(HELD_OUT_TODAY).append(". Model calls: ").append(llmCalls)
+                .append(", failed after retries: ").append(llmFailures).append(".\n\n**Held-out accuracy: ")
+                .append(accuracy(results)).append("**\n");
+        breakdown(md, "###", "Category", results, Result::category);
+        breakdown(md, "###", "Language", results, Result::language);
+        latency(md, "###");
+        failures(md, "###", results, results.size());
+
+        String existing = Files.exists(REPORT) ? Files.readString(REPORT) : "# Eval report\n";
+        int at = existing.indexOf(HELD_OUT_HEADING);
+        Files.writeString(REPORT, (at < 0 ? existing : existing.substring(0, at)) + md);
+        System.out.println(md);
+    }
+
+    private static String heldOutSection() throws IOException {
+        String existing = Files.exists(REPORT) ? Files.readString(REPORT) : "";
+        int at = existing.indexOf(HELD_OUT_HEADING);
+        return at < 0 ? "" : existing.substring(at);
+    }
+
+    private List<Result> run(Path data, int limit) throws IOException {
         JsonMapper json = JsonMapper.builder().build();
-        int limit = Integer.getInteger("eval.limit", 300);
-        List<String> lines = Files.readAllLines(DATA).stream().filter(l -> !l.isBlank()).limit(limit).toList();
+        List<String> lines = Files.readAllLines(data).stream().filter(l -> !l.isBlank()).limit(limit).toList();
 
         List<Result> results = new ArrayList<>();
         for (String line : lines) {
@@ -108,10 +160,7 @@ class EvalHarnessRunnerTest {
                 System.out.printf("eval: %d/%d done%n", results.size(), lines.size());
             }
         }
-
-        String report = report(results);
-        Files.writeString(REPORT, report);
-        System.out.println(report);
+        return results;
     }
 
     private Result replay(JsonNode row) {
@@ -136,7 +185,12 @@ class EvalHarnessRunnerTest {
                 replies.addAll(agent.sendReminderIfStale(conversationId).replies());
             }
             for (int i = 0; i < turns.size(); i++) {
+                int callsBefore = llmCalls;
+                long sleptBefore = sleptNanos;
+                long start = System.nanoTime();
                 AgentReply reply = agent.handleCustomerMessage(conversationId, turns.get(i));
+                long took = System.nanoTime() - start - (sleptNanos - sleptBefore);
+                latencies.add(new Latency(llmCalls > callsBefore, took / 1e6));
                 replies.addAll(reply.replies());
                 if (i == 0) {
                     // The bad pincode arrives in the first turn: nothing may be pending or written after it.
@@ -188,7 +242,7 @@ class EvalHarnessRunnerTest {
                 + (replies.isEmpty() ? "" : ", last reply: " + replies.getLast())
                 + (error == null ? "" : ", error: " + error);
         return new Result(
-                id, row.get("language").asString(), action, turns, expected, actual,
+                id, textOrNull(row, "category"), row.get("language").asString(), action, turns, expected, actual,
                 passed && error == null,
                 c == null ? 0 : c.getInputTokens(),
                 c == null ? 0 : c.getOutputTokens());
@@ -215,7 +269,7 @@ class EvalHarnessRunnerTest {
         doAnswer(call -> {
             llmCalls++;
             for (int attempt = 1; ; attempt++) {
-                sleep((lastCallNanos + gapNanos - System.nanoTime()) / 1_000_000);
+                pause((lastCallNanos + gapNanos - System.nanoTime()) / 1_000_000);
                 lastCallNanos = System.nanoTime();
                 try {
                     return call.callRealMethod();
@@ -225,15 +279,18 @@ class EvalHarnessRunnerTest {
                         System.out.println("eval: model call failed: " + e.getClass().getName());
                         throw e;
                     }
-                    sleep(5_000L * attempt);
+                    pause(5_000L * attempt);
                 }
             }
         }).when(llm).extract(any(), any(), any(), any(), any(), any(), any());
     }
 
-    private static void sleep(long millis) throws InterruptedException {
+    /** Sleeps the eval adds itself, so they are left out of the latency figures. */
+    private void pause(long millis) throws InterruptedException {
         if (millis > 0) {
+            long start = System.nanoTime();
             Thread.sleep(millis);
+            sleptNanos += System.nanoTime() - start;
         }
     }
 
@@ -279,8 +336,9 @@ class EvalHarnessRunnerTest {
                 .append(". Model calls: ").append(llmCalls).append(", failed after retries: ").append(llmFailures)
                 .append(".\n\n");
         md.append("**Overall accuracy: ").append(accuracy(results)).append("**\n");
-        breakdown(md, "Action", results, Result::action);
-        breakdown(md, "Language", results, Result::language);
+        breakdown(md, "##", "Action", results, Result::action);
+        breakdown(md, "##", "Language", results, Result::language);
+        latency(md, "##");
 
         md.append("\n## Cost\n\n")
                 .append("- Input tokens: ").append(input).append('\n')
@@ -293,21 +351,56 @@ class EvalHarnessRunnerTest {
                 .append(rescued == 0 ? "n/a" : "₹" + cost.divide(BigDecimal.valueOf(rescued), 4, RoundingMode.HALF_UP))
                 .append("**\n");
 
+        failures(md, "##", results, 10);
+        return md.toString();
+    }
+
+    private static void failures(StringBuilder md, String level, List<Result> results, int shown) {
         List<Result> failures = results.stream().filter(r -> !r.passed()).toList();
-        md.append("\n## Failures (").append(failures.size()).append(", first 10 shown)\n\n");
-        for (Result r : failures.stream().limit(10).toList()) {
-            md.append("### ").append(r.id()).append(" (").append(r.language()).append(")\n\n")
+        md.append('\n').append(level).append(" Failures (").append(failures.size()).append(", first ")
+                .append(Math.min(shown, failures.size())).append(" shown)\n\n");
+        for (Result r : failures.stream().limit(shown).toList()) {
+            md.append(level).append("# ").append(r.id()).append(" (").append(r.language()).append(")\n\n")
                     .append("- Customer: ").append(oneLine(String.join(" / ", r.turns()))).append('\n')
                     .append("- Expected: ").append(r.expected()).append('\n')
                     .append("- Actual: ").append(oneLine(r.actual())).append("\n\n");
         }
-        return md.toString();
     }
 
-    private static void breakdown(StringBuilder md, String title, List<Result> results, Function<Result, String> by) {
+    private void latency(StringBuilder md, String level) {
+        md.append('\n').append(level).append(" Latency per customer turn (ms)\n\n")
+                .append("Server-side agent time with a mocked TMS and in-memory database; network to the customer ")
+                .append("and to the TMS is not included. Fast-path turns make no model call.\n\n")
+                .append("| Turns | Count | Share | p50 | p95 | Mean |\n|---|---|---|---|---|---|\n");
+        latencyRow(md, "Overall", latencies);
+        latencyRow(md, "Fast-path (zero LLM)", latencies.stream().filter(l -> !l.llm()).toList());
+        latencyRow(md, "LLM", latencies.stream().filter(Latency::llm).toList());
+    }
+
+    private void latencyRow(StringBuilder md, String name, List<Latency> turns) {
+        double[] sorted = turns.stream().mapToDouble(Latency::millis).sorted().toArray();
+        md.append("| ").append(name).append(" | ").append(sorted.length).append(" | ");
+        if (sorted.length == 0) {
+            md.append("n/a | n/a | n/a | n/a |\n");
+            return;
+        }
+        md.append("%.1f%% | %.1f | %.1f | %.1f |%n".formatted(
+                100.0 * sorted.length / latencies.size(),
+                percentile(sorted, 50),
+                percentile(sorted, 95),
+                java.util.Arrays.stream(sorted).average().orElseThrow()));
+    }
+
+    /** Nearest rank. */
+    private static double percentile(double[] sorted, int p) {
+        return sorted[(int) Math.ceil(p / 100.0 * sorted.length) - 1];
+    }
+
+    private static void breakdown(
+            StringBuilder md, String level, String title, List<Result> results, Function<Result, String> by) {
         Map<String, List<Result>> groups = new LinkedHashMap<>();
         results.forEach(r -> groups.computeIfAbsent(by.apply(r), k -> new ArrayList<>()).add(r));
-        md.append("\n## Accuracy by ").append(title.toLowerCase()).append("\n\n| ").append(title)
+        md.append('\n').append(level).append(" Accuracy by ").append(title.toLowerCase()).append("\n\n| ").append(title)
                 .append(" | Accuracy |\n|---|---|\n");
         groups.forEach((name, group) ->
                 md.append("| ").append(name).append(" | ").append(accuracy(group)).append(" |\n"));

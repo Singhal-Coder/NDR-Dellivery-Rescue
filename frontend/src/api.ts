@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { BrandConfig, ConversationDetail, ConversationSummary, Filters, Metrics } from './types'
+import type { BrandConfig, ConversationDetail, ConversationSummary, Filters, Metrics, VoiceCall, VoiceCallStatus, VoiceTurn } from './types'
 
 const ERRORS: Record<number, string> = {
   400: 'The request was not valid.',
@@ -39,6 +39,9 @@ export const api = {
   startChat: (awb: string) => request<ConversationDetail>('/api/chat/start', { awb }),
   customerMessage: (id: string, text: string) =>
     request<ConversationDetail>(`/api/chat/${encodeURIComponent(id)}/messages`, { text }),
+  voiceStart: (id: string) => request<VoiceCall>('/api/voice/call/start', { conversation_id: id }),
+  voiceTurn: (id: string, transcript: string, status: VoiceCallStatus) =>
+    request<VoiceTurn>(`/api/voice/call/${encodeURIComponent(id)}/turn`, { transcript, call_status: status }),
 }
 
 export const errorText = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.')

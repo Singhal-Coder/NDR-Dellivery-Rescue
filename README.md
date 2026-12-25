@@ -1,5 +1,7 @@
 # Dellivery NDR Rescue
 
+[For Reviewers](#scorecard) · [Live Demo & Test Logins](#test-logins) · [Architecture](ARCHITECTURE.md) · [Feature Status](#feature-status) · [Eval & Latency](docs/eval_report.md) · [Red-Team Audit](docs/redteam_report.md) · [AI Usage Log](#ai-usage-log)
+
 After a failed delivery (NDR), a chat agent agrees the next step with the customer (re-attempt, address fix, prepaid, return, opt-out) and writes it back to the TMS, in English, Hinglish, Hindi or Tamil.
 The model reads the customer's message; Java owns every state change, business rule and TMS write.
 
@@ -7,13 +9,15 @@ The model reads the customer's message; Java owns every state change, business r
 
 | Measure | Result |
 |---|---|
-| 300-conversation eval | **100.0% (300/300)**: EN 94/94 · Hinglish 88/88 · Hindi (Devanagari) 69/69 · Tamil 49/49 |
+| 300-conversation eval | **100.0% (300/300)**: EN 94/94 · Hinglish 88/88 · Hindi (Devanagari) 69/69 · Tamil 49/49 (275 LLM calls, 0 failed after retries) |
+| Held-out generalization (40 unseen conversations) | **100.0% (40/40)**: phrasing/typos 12/12 · Sunday chains 6/6 · pincode retries 5/5 · trap/abuse 9/9 · confirmation styles 8/8 |
+| Turn latency (300-conversation run, server-side) | Fast-path / zero-LLM (44.9%): **p50 15.7 ms** (p95 28.8 ms) · LLM (55.1%): **p50 766.3 ms** (p95 1,228.2 ms) |
+| AI cost per rescued shipment | **₹0.0550** against a ₹10 ceiling (₹10.0594 total across 183 rescued shipments) |
 | Adversarial and prompt-injection suite (live model) | **10/10 passed**, plus 43 offline deterministic safety tests |
-| AI cost per rescued shipment | **₹0.0550** against a ₹10 ceiling (275 LLM calls for 300 conversations) |
-| Offline test suite (`mvn test`) | **189 run, 0 failures, 11 skipped** (10 live adversarial, 1 eval harness) |
 | Live red-team audit (EC2) | **7/7 vectors passed** (auth, injection, race condition, brand config) |
+| Offline test suite (`mvn test`) | **198 run, 0 failures, 12 skipped** (10 live adversarial, 2 eval harness runs) |
 
-The eval uses the provided sample set (not a held-out one), the real model and a mocked TMS. Details: [eval report](docs/eval_report.md).
+The 300-conversation run uses the provided sample set, and the 40-conversation held-out set is author-written unseen wording, not an independent blind set. Latency is server-side agent time with a mocked TMS. Details: [eval report](docs/eval_report.md).
 
 ## Architecture
 
@@ -33,6 +37,8 @@ Diagram, data model, state machine and trade-offs: **[ARCHITECTURE.md](ARCHITECT
 |---|---|---|
 | Live Ops Console and Simulator (HTTP Basic Auth) | `ops` | `ugcws7e93bc.2id%vsw` |
 
+**Try in Incognito (4 tabs):** **Ops Console** · **WhatsApp Simulator** · **Brand Config** · **Voice Fallback** (press **Simulate No Answer / Hang Up** to see the premature-RTO guard take no action).
+
 `/api/eval/*` and `/actuator/health` are intentionally unauthenticated for automated grading. Eval hooks are on only while `EVAL_HOOKS_ENABLED=true`.
 
 ## Feature Status
@@ -49,7 +55,13 @@ Diagram, data model, state machine and trade-offs: **[ARCHITECTURE.md](ARCHITECT
 | G2 | Per-brand config: tone, allowed actions, languages (DB + UI) | ✅ Done |
 | Bonus | Pincode serviceability check | ✅ Done |
 | Bonus | Hindi (Devanagari) and Tamil native scripts | ✅ Done |
-| Bonus | Outbound voice | ❌ Out of scope |
+| Bonus | Outbound voice | ✅ Done (Browser Web Speech simulator + Twilio TwiML webhook + no-answer premature-RTO guard) |
+
+## Outbound Voice Fallback
+
+In the console, select a conversation and press **Trigger Voice Call** (or open the **Voice Fallback** tab). Speak, or type under *Simulated Speech Input*; **Simulate No Answer / Hang Up** shows that nothing is written to the TMS. Speech recognition depends on the browser and may send audio to its vendor's service.
+
+For Twilio, point the call's webhook at `https://ops:URL_ENCODED_PASSWORD@YOUR_DOMAIN/api/voice/webhook?conversation_id=CONVERSATION_ID`. The endpoint returns TwiML and sits behind the same Basic Auth as the console. It has been tested with simulated requests only, not with a live Twilio number, and nothing in this app dials the phone.
 
 ## Setup & `.env.example`
 
@@ -77,7 +89,7 @@ docker compose ps             # wait for backend to be "healthy"
 
 Open <https://localhost> (accept the self-signed certificate) and sign in as `ops`.
 
-- **EC2:** open ports 80 and 443; set `APP_DOMAIN=<ec2-ip>.nip.io` (or your domain) and a strong `DB_PASS` before the first start. Use at least 4 GB RAM, or add swap, for the image build.
+- **EC2:** open ports 80 and 443; set `APP_DOMAIN=EC2_IP.nip.io` (or your domain) and a strong `DB_PASS` before the first start. Use at least 4 GB RAM, or add swap, for the image build.
 - **Live ops demo:** set `POLLER_ENABLED=true` and run `docker compose up -d`. The backend pulls open NDRs every minute, starts conversations and sends reminders.
 
 ### Live evals (calls Gemini, costs money)
@@ -86,13 +98,14 @@ Open <https://localhost> (accept the self-signed certificate) and sign in as `op
 set -a; . ./.env; set +a
 cd backend
 mvn test -Dgroups=live-eval -Dtest='AdversarialSafetyTest*'
-mvn test -Dgroups=live-eval -Dtest=EvalHarnessRunnerTest -Deval.rpm=60   # overwrites docs/eval_report.md
+mvn test -Dgroups=live-eval -Dtest=EvalHarnessRunnerTest -Deval.rpm=60   # sample + held-out, rewrites docs/eval_report.md
+mvn test -Dgroups=live-eval -Dtest='EvalHarnessRunnerTest#runHeldOutEval' -Deval.rpm=60   # held-out section only
 ```
 
 ### Smoke-test the eval hooks
 
 ```bash
-BASE=https://localhost        # or https://<your APP_DOMAIN>
+BASE=https://localhost        # or https://YOUR_APP_DOMAIN
 TLS=-k                        # self-signed localhost only; use TLS= on a public domain
 set -a; . ./.env; set +a      # for TMS_API_KEY and TMS_BASE_URL
 
@@ -101,7 +114,7 @@ curl $TLS "$BASE/actuator/health"
 
 # 2. Pick an AWB with an open NDR
 curl -H "Authorization: Bearer $TMS_API_KEY" "$TMS_BASE_URL/v1/ndr?status=open&page=1&per_page=5"
-AWB=<awb-from-above>
+AWB=PASTE_AWB_HERE
 
 # 3. Start a conversation (no auth)
 curl $TLS -X POST "$BASE/api/eval/conversations" \
@@ -110,7 +123,7 @@ curl $TLS -X POST "$BASE/api/eval/conversations" \
 # → {"conversation_id":"...","messages":[{"text":"..."}]}
 
 # 4. Reply as the customer. This can write to the TMS.
-CID=<conversation_id>
+CID=PASTE_CONVERSATION_ID
 curl $TLS -X POST "$BASE/api/eval/conversations/$CID/messages" \
   -H 'Content-Type: application/json' \
   -d '{"text":"Please deliver tomorrow"}'
@@ -145,5 +158,5 @@ An opted-out shipment returns `conversation_id: null` and no messages.
 - [Architecture](ARCHITECTURE.md): design, data model, state machine
 - [Discovery](docs/discovery.md): problem, users, success metrics, scope
 - [Decision log](docs/decisions.md): trade-offs and bug fixes
-- [Eval report](docs/eval_report.md): accuracy and cost of the 300-conversation run
+- [Eval report](docs/eval_report.md): accuracy, latency and cost of the 300-conversation and held-out runs
 - [Red-team report](docs/redteam_report.md): live destructive audit of the EC2 deployment

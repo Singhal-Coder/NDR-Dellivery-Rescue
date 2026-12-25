@@ -1,20 +1,24 @@
 import { useState } from 'react'
+import { PhoneCall } from 'lucide-react'
 import BrandConfigPanel from './components/BrandConfigPanel'
 import ConversationDetail from './components/ConversationDetail'
 import ConversationList from './components/ConversationList'
 import MetricsBar from './components/MetricsBar'
 import { Notice } from './components/shared'
+import VoiceSimulator from './components/VoiceSimulator'
 import WhatsAppSimulator from './components/WhatsAppSimulator'
 
 const TABS = [
   ['ops', 'Ops Console'],
   ['simulator', 'WhatsApp Simulator'],
   ['brands', 'Brand Config'],
+  ['voice', 'Voice Fallback'],
 ] as const
 
 export default function App() {
   const [tab, setTab] = useState<(typeof TABS)[number][0]>('ops')
   const [selected, setSelected] = useState<string | null>(null)
+  const [called, setCalled] = useState<string | null>(null)
 
   return (
     <div className="flex min-h-screen flex-col gap-3 bg-slate-100 p-3 text-slate-900 lg:h-screen">
@@ -25,7 +29,10 @@ export default function App() {
             <button
               key={value}
               type="button"
-              onClick={() => setTab(value)}
+              onClick={() => {
+                setCalled(null) // only the Trigger Voice Call button dials by itself
+                setTab(value)
+              }}
               aria-current={tab === value}
               className={`rounded px-3 py-1 text-sm ${tab === value ? 'bg-emerald-600 text-white' : 'hover:bg-slate-200'}`}
             >
@@ -33,6 +40,20 @@ export default function App() {
             </button>
           ))}
         </nav>
+        {tab === 'ops' && (
+          <button
+            type="button"
+            disabled={!selected}
+            title={selected ? undefined : 'Select a conversation first'}
+            onClick={() => {
+              setCalled(selected)
+              setTab('voice')
+            }}
+            className="ml-auto flex items-center gap-1 rounded bg-blue-600 px-3 py-1 text-sm font-medium text-white disabled:opacity-40"
+          >
+            <PhoneCall size={14} /> Trigger Voice Call
+          </button>
+        )}
       </header>
 
       {tab === 'ops' ? (
@@ -49,7 +70,9 @@ export default function App() {
         </>
       ) : (
         <main className="min-h-0 flex-1 overflow-y-auto">
-          {tab === 'simulator' ? <WhatsAppSimulator /> : <BrandConfigPanel />}
+          {tab === 'simulator' && <WhatsAppSimulator />}
+          {tab === 'brands' && <BrandConfigPanel />}
+          {tab === 'voice' && <VoiceSimulator autoStartId={called} />}
         </main>
       )}
     </div>

@@ -9,8 +9,10 @@
 		reverse_proxy backend:8080
 	}
 
-	# Ops console and customer simulator APIs: customer data.
-	@protected path /api/ops/* /api/chat/*
+	# Ops console, customer and voice simulator APIs: customer data.
+	# /api/voice/webhook is here too: there is no Twilio signature check, so give Twilio the login in the
+	# webhook URL, https://ops:<url-encoded-password>@<domain>/api/voice/webhook?conversation_id=<id>
+	@protected path /api/ops/* /api/chat/* /api/voice/*
 	handle @protected {
 		basic_auth {
 			{$OPS_USER:ops} {$OPS_PASS_HASH}

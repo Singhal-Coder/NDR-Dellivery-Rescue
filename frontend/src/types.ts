@@ -91,6 +91,21 @@ export interface Filters {
   q: string
 }
 
+export type VoiceCallStatus = 'in_progress' | 'no_answer' | 'hung_up'
+
+export interface VoiceCall {
+  conversation_id: string
+  language: string
+  speech_text: string
+}
+
+export interface VoiceTurn {
+  speech_text: string
+  state: ConversationState
+  ended: boolean
+  language: string
+}
+
 export const TONES = ['friendly', 'formal', 'concise'] as const
 export const ACTIONS = ['reattempt', 'address_update', 'prepaid', 'rto'] as const
 export const LANGUAGES = ['en', 'hi', 'hinglish', 'ta'] as const
