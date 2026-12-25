@@ -92,3 +92,12 @@ The pre-LLM check treats any standalone `stop` as an opt-out (ADR-005 lists the 
 - **Why:** The app has no authentication of its own (ADR-008), so a published backend port would bypass it.
 - **Trade-off:** A shared login with no roles. While `EVAL_HOOKS_ENABLED=true`, anyone who finds `/api/eval/*` can spend Gemini quota.
 - **MySQL start-up:** the healthcheck has `start_period: 300s`, because first-time initialisation took over 150 s on a slow disk and failed the first boot.
+
+## ADR-010: Single EC2 box for the pilot (M7)
+**Status:** locked
+
+- **Decision:** one `t3.small` Ubuntu 24.04 instance in `ap-south-1` (default VPC), 20 GB `gp3`, 2 GB swap. No RDS or load balancer. MySQL runs in Compose on the same disk.
+- **Network:** `dellivery-ndr-sg` opens 22 to one operator IP (`/32`) and 80/443 to all. IMDSv2 is required.
+- **SSH key:** generated locally and imported as `dellivery-ndr-key`, so the private key never left the operator's machine.
+- **Trade-offs:** the public IP is not an Elastic IP, so a stop/start changes it and therefore `APP_DOMAIN`. The root volume is deleted on termination, so the database goes with it. If the operator IP changes, the port 22 rule must be updated.
+- **Buildx:** not installed. Compose warns about it, but a test build succeeded.

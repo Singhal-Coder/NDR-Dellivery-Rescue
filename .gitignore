@@ -6,3 +6,5 @@ frontend/dist/
 .DS_Store
 .idea/
 *.log
+*.pem
+.claude/settings.local.json

@@ -3,7 +3,10 @@
     "defaultMode": "default",
     "allow": [
       "Bash(mvn *)",
-      "Bash(npm run *)"
+      "Bash(npm run *)",
+      "Bash(aws sts get-caller-identity*)",
+      "Bash(aws ec2 describe-*)",
+      "Bash(aws ssm get-parameter*)"
     ],
     "ask": [
       "Bash(rm *)",
@@ -11,7 +14,13 @@
       "Bash(git reset *)",
       "Bash(git checkout -- *)",
       "Bash(git push *)",
-      "Read(./.env)"
+      "Read(./.env)",
+      "Bash(aws * terminate-instances*)",
+      "Bash(aws * delete-*)",
+      "Bash(aws iam *)",
+      "Bash(scp *)",
+      "Read(~/.ssh/*)",
+      "Read(~/.aws/credentials)"
     ]
   }
 }
