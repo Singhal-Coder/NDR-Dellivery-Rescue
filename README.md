@@ -143,3 +143,4 @@ An opted-out shipment returns `conversation_id: null` and no messages.
 - [Discovery](docs/discovery.md): problem, users, success metrics, scope
 - [Decision log](docs/decisions.md): trade-offs and bug fixes
 - [Eval report](docs/eval_report.md): accuracy and cost of the 300-conversation run
+- [Red-team report](docs/redteam_report.md): live destructive audit of the EC2 deployment
