@@ -35,7 +35,7 @@ When a delivery attempt fails (a Non-Delivery Report, NDR), Dellivery has a shor
 - Per-brand configuration (tone, allowed actions, languages), added in M8
 
 **Not in scope**
-- Outbound voice calls
+- Outbound voice calls *(later added as a decoupled bonus in M15)*
 - WhatsApp Business API or Twilio integration
 - Role-based access control (RBAC)
 

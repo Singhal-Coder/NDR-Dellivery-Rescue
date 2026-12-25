@@ -14,7 +14,7 @@ flowchart TB
 
     subgraph Edge["Caddy Reverse Proxy (Auto-HTTPS :443)"]
         Open["Open: /api/eval/*, /actuator/health"]
-        Auth["Basic Auth: /api/ops/*, /api/chat/*, /* (React SPA)"]
+        Auth["Basic Auth: /api/ops/*, /api/chat/*, /api/voice/*, /* (React SPA)"]
     end
 
     subgraph App["Spring Boot 4.2.1 · Java 21 · Spring AI 2.1.1 (internal :8080)"]
@@ -55,7 +55,7 @@ flowchart TB
     App --> DB
 ```
 
-- **Frontend:** React, Vite, TypeScript, Tailwind v4: Ops Console, WhatsApp Simulator, Brand Config.
+- **Frontend:** React, Vite, TypeScript, Tailwind v4: Ops Console, WhatsApp Simulator, Brand Config, Voice Fallback, Evaluator Guide.
 - **Background services** run only when `POLLER_ENABLED=true`.
 
 ## 2. Data model

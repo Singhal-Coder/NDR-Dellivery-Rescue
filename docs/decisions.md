@@ -100,6 +100,7 @@ Closed by ADR-012: it is no longer a pre-LLM opt-out and goes to the model as ab
 - **Network:** `dellivery-ndr-sg` opens 22 to one operator IP (`/32`) and 80/443 to all. IMDSv2 is required.
 - **SSH key:** generated locally and imported as `dellivery-ndr-key`, so the private key never left the operator's machine.
 - **Trade-offs:** the public IP is not an Elastic IP, so a stop/start changes it and therefore `APP_DOMAIN`. The root volume is deleted on termination, so the database goes with it. If the operator IP changes, the port 22 rule must be updated.
+- **Update (2026-12-26):** `13.207.120.68` is now an Elastic IP, so it survives a stop/start; the Elastic IP trade-off above no longer applies.
 - **Buildx:** not installed. Compose warns about it, but a test build succeeded.
 
 ## ADR-011: Per-brand config and write retry (M8)
