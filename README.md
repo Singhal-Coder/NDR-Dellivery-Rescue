@@ -16,85 +16,41 @@ The eval uses the provided sample set (not a held-out one), the real model and a
 
 ## Architecture
 
-```
-          Customer simulator / Ops console / Grader
-                            │ HTTPS :443 (:80 redirects)
-                            ▼
-┌───────────────────────── Caddy (auto-HTTPS) ──────────────────────────┐
-│ open:       /api/eval/*   /actuator/health                            │
-│ basic auth: /api/ops/*    /api/chat/*    /* (React SPA)               │
-└───────────────────────────┬───────────────────────────────────────────┘
-                            ▼ :8080 (not published)
-┌──────────── Spring Boot 4.2.1 · Java 21 · Spring AI 2.1.1 ────────────┐
-│ EvalController          ChatController            OpsController       │
-│      │                        └──────── OpsService ──────┘            │
-│      ▼                                      │                         │
-│ AgentOrchestrator  ◄────────────────────────┘                         │
-│   state machine · PII scrubber · guardrails · LLM extractor ──────────┼──► Gemini
-│      │                                                                │    3.1 Flash-Lite
-│      ▼                                                                │
-│ TmsWriteService (idempotent jobs) ──► TmsClient (per-key limiter) ────┼──► TMS
-│      ▲                                                                │
-│ NdrPollerService · ReminderSchedulerService · WriteRetryScheduler     │
-└───────────────────────────┬───────────────────────────────────────────┘
-                            ▼
-              MySQL 8 (Flyway V1 + V2, 6 tables)
-```
+Customer, ops and grader traffic goes through Caddy (auto-HTTPS) to Spring Boot 4.2.1 (Java 21, Spring AI 2.1.1), which uses MySQL 8, Gemini 3.1 Flash-Lite and the Dellivery TMS. The frontend is a React SPA.
 
-**Frontend:** React, Vite, TypeScript, Tailwind v4: Ops Console, WhatsApp Simulator, Brand Config.
-The three background services run only when `POLLER_ENABLED=true`.
+- **Boundary:** the model classifies and extracts; Java enforces opt-out, dates, pincodes, confirmation and brand rules.
+- **Writes:** two-turn confirmation, a persisted `Idempotency-Key` and a 28 RPM limiter per API key.
+- **Safety and cost:** PII masking, output guardrails, a sliding history window and a 10-turn limit.
 
-## Core design decisions
+Diagram, data model, state machine and trade-offs: **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
-### 1. Deterministic vs. LLM responsibility
+## Test Logins
 
-| The model does | Java enforces |
-|---|---|
-| Intent classification | `STOP` opt-out, checked **before** any model call |
-| Date, slot and address extraction | IST dates 0–3 days out; Sunday rejected and Monday offered, never shifted silently |
-| Language detection (EN, Hinglish, Hindi, Tamil) | `^\d{6}$`, then `GET /v1/pincodes/{pincode}` must return valid and serviceable |
-| Free-text wording for off-topic and unclear turns | Confirmation before every customer-requested write except `STOP`/opt-out |
-| | Per-brand `allowed_actions`, checked at proposal **and** again at confirmation |
+| Where | Username | Password |
+|---|---|---|
+| Live Ops Console and Simulator (HTTP Basic Auth) | `ops` | `ugcws7e93bc.2id%vsw` |
 
-- **Two-turn writes:** the agent proposes, the customer confirms, then Java writes.
-- **Confirmation, tier 1:** an exact short yes or no (`yes`, `haan`, `हाँ`, `ஆம்`, …) is handled with no model call.
-- **Confirmation, tier 2:** for any other wording, a prompt rule makes the model return `confirm_yes` and not repeat the pending intent.
-- **Fixed templates:** openings, confirmations and results are written in Java for each language.
+`/api/eval/*` and `/actuator/health` are intentionally unauthenticated for automated grading. Eval hooks are on only while `EVAL_HOOKS_ENABLED=true`.
 
-### 2. Fault tolerance and idempotency (flaky TMS)
+## Feature Status
 
-- **Rate limit:** a sliding window of 28 requests per 60 s **per API key**, so eval tenants do not starve each other. Retries count against it.
-- **In-call retries:** up to 4 attempts. 429 honours `Retry-After`; 5xx and I/O errors back off exponentially with jitter.
-- **Idempotency:** the `Idempotency-Key` (a hash of conversation, action and fields) is saved in `tms_write_jobs` **before** the call and reused on every retry. A response lost after a successful write is replayed by the TMS, not booked twice.
-- **`WRITE_PENDING`:** a background job retries, up to 5 failed write calls in total, then escalates. It skips taken-over chats, never messages an opted-out customer, and sends the confirmation on success. Requires `POLLER_ENABLED=true`.
+| ID | Feature | Status |
+|---|---|---|
+| M1 | Discovery: problem, users, metrics, scope | ✅ Done |
+| M2 | TMS client: rate limit, retries, idempotent writes | ✅ Done |
+| M3 | Agent core: state machine, PII masking, guardrails | ✅ Done |
+| M4 | Eval hooks and 300-conversation harness | ✅ Done |
+| M5 | Ops console, customer simulator, poller and reminders | ✅ Done |
+| M6 | Deployment: Docker Compose, Caddy HTTPS and auth | ✅ Done |
+| G1 | `<G1_NAME_FROM_BRIEF>` | `<G1_STATUS>` |
+| G2 | Per-brand config: tone, allowed actions, languages | ✅ Done |
+| Bonus | Pincode serviceability check | ✅ Done |
+| Bonus | Hindi and Tamil native scripts | ✅ Done |
+| Bonus | Outbound voice | ❌ Out of scope |
 
-### 3. Security, safety and cost bounds
+## Setup & `.env.example`
 
-- **PII:** phone numbers, customer name and the street line on file are replaced with `[PHONE]`, `[CUSTOMER_NAME]` and `[ADDRESS]` in the message text and history sent to the model, and in timeline entries for chat messages. While an address update awaits confirmation, its street line is masked in the model's context too. Tokens are swapped back before a new address is written. A new street address the customer types does reach the model, which has to extract it.
-- **Output guardrails:** model-written replies that promise a discount, refund or free delivery, or leak the system prompt verbatim, are replaced by a fixed refusal. Paraphrases outside the patterns are not caught.
-- **Sliding window:** above 8 earlier messages, the model gets the opening message and the last 7.
-- **Circuit breaker:** customer message 11 escalates to `ESCALATED` with `max_turns_reached`. `WRITE_PENDING` conversations are exempt.
-- **Trade-offs:** `/api/eval/*` is public while `EVAL_HOOKS_ENABLED=true` and can spend Gemini quota, so turn it off after grading. TMS API keys are stored unencrypted on conversations.
-
-### 4. Ops console and concurrency
-
-- **Takeover:** a per-conversation lock stops a mid-flight AI turn from overwriting a human takeover. Ops actions, simulator turns, reminders and write retries share it; `/api/eval` turns do not.
-- **Metrics count shipments, not conversations:** `rescued % = rescued / contacted`.
-- **Brand config:** tone, allowed actions and languages are editable live, per brand.
-- **Trade-offs:** single backend instance only (locks and rate limiter are in memory); one shared basic-auth login, no user roles.
-
-## Data model
-
-| Table | Role |
-|---|---|
-| `shipments` | NDR and customer data per AWB; the opt-out flag |
-| `conversations` | State, language, pending action, takeover flag, outcome, tokens and cost |
-| `messages` | Chat transcript: original and masked text |
-| `tms_write_jobs` | One row per write: unique idempotency key, payload, status, attempts |
-| `shipment_timeline` | Event trail per AWB: ingest, messages, writes, escalations |
-| `brand_configs` | Tone, allowed actions and languages per brand |
-
-## Verification and quickstart
+All variables are documented in [.env.example](.env.example).
 
 ### Local development
 
@@ -164,8 +120,26 @@ curl $TLS -u ops "$BASE/api/ops/metrics"                                        
 
 An opted-out shipment returns `conversation_id: null` and no messages.
 
+## AI Usage Log
+
+**Tools:** Claude Code for spec-driven implementation; Gemini 3.1 Flash-Lite as the runtime model.
+
+**Where AI accelerated delivery:** boilerplate entities and tests, the eval harness, and the React Ops Console.
+
+**Where the engineer overruled or caught the AI:**
+
+| Issue | Outcome |
+|---|---|
+| JEV + LLM hybrid | Rejected for single-model simplicity |
+| "bus stop" in an address read as an opt-out | Landmarks excluded from the `STOP` check |
+| "stop wasting my time" read as an opt-out | Handled by the model as abuse instead |
+| Street line in `pending_action` leaked PII to the model | Masked in model context |
+| Rules that must not depend on the model | Sunday rejection, pincode check and two-turn confirmation enforced in Java |
+| Console POSTs failed CORS with 403 behind Caddy | Fixed with `server.forward-headers-strategy: native` |
+
 ## Documentation
 
+- [Architecture](ARCHITECTURE.md): design, data model, state machine
 - [Discovery](docs/discovery.md): problem, users, success metrics, scope
 - [Decision log](docs/decisions.md): trade-offs and bug fixes
 - [Eval report](docs/eval_report.md): accuracy and cost of the 300-conversation run
