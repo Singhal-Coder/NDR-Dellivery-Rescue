@@ -64,6 +64,17 @@ public class AgentOrchestrator {
             "no", "nope", "cancel", "nahi", "nahin", "galat", "नहीं", "गलत", "இல்லை", "தவறு");
     private static final Pattern PUNCTUATION = Pattern.compile("[.,!?।]");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+    /** The dot of a one-letter abbreviation ("H.No", "M.G. Road") is dropped, not turned into a space. */
+    private static final Pattern INITIAL_DOT = Pattern.compile("(?<=\\b\\p{L})\\.");
+    /** Marks are kept, or Devanagari and Tamil vowel signs would be lost. */
+    private static final Pattern NON_ADDRESS_CHARS = Pattern.compile("[^\\p{L}\\p{M}\\p{N}]+");
+    private static final Map<Pattern, String> ADDRESS_ABBREVIATIONS = Map.of(
+            Pattern.compile("\\b(house number|house no|h no)\\b"), "hno",
+            Pattern.compile("\\b(flat number|flat no)\\b"), "flat",
+            Pattern.compile("\\broad\\b"), "rd",
+            Pattern.compile("\\bsector\\b"), "sec",
+            Pattern.compile("\\bnear\\b"), "nr",
+            Pattern.compile("\\bopposite\\b"), "opp");
 
     private final ConversationRepository conversations;
     private final MessageRepository messages;
@@ -357,11 +368,43 @@ public class AgentOrchestrator {
                 : pendingLine1;
         String line1 = restore(extract.line1(), turn.shipment, street);
         String landmark = restore(extract.landmark(), turn.shipment, street);
+        if (isAddressOnFile(turn.shipment, line1 == null ? street : line1, landmark, pincode)) {
+            return askForNewDetail(turn);
+        }
         return propose(turn, PendingAction.address(
                 line1 == null ? street : line1,
                 landmark,
                 turn.shipment.getAddressCity(),
                 pincode));
+    }
+
+    /** True if writing this address would change nothing. A missing landmark adds nothing. */
+    private static boolean isAddressOnFile(Shipment shipment, String line1, String landmark, String pincode) {
+        String newLandmark = normalizeAddress(landmark);
+        return pincode.equals(shipment.getAddressPincode())
+                && normalizeAddress(line1).equals(normalizeAddress(shipment.getAddressLine1()))
+                && (newLandmark.isEmpty()
+                        || newLandmark.equals(normalizeAddress(shipment.getAddressLandmark())));
+    }
+
+    static String normalizeAddress(String value) {
+        if (value == null) {
+            return "";
+        }
+        String result = INITIAL_DOT.matcher(value.toLowerCase(Locale.ROOT)).replaceAll("");
+        result = NON_ADDRESS_CHARS.matcher(result).replaceAll(" ").strip();
+        for (Map.Entry<Pattern, String> abbreviation : ADDRESS_ABBREVIATIONS.entrySet()) {
+            result = abbreviation.getKey().matcher(result).replaceAll(abbreviation.getValue());
+        }
+        return result;
+    }
+
+    private AgentReply askForNewDetail(Turn turn) {
+        backToAwaitingReply(turn);
+        String language = turn.language();
+        return reply(turn, turn.brand.allowedActions().contains("reattempt")
+                ? text(Key.SAME_ADDRESS, language, dateList())
+                : text(Key.SAME_ADDRESS_NO_REATTEMPT, language));
     }
 
     /** The model sees masked text, so no mask token may be written to the TMS. */
@@ -730,6 +773,16 @@ public class AgentOrchestrator {
                 "इस पिनकोड पर डिलीवरी नहीं हो सकती। कृपया पते के साथ सही 6 अंकों का पिनकोड भेजें।",
                 "Is pincode par delivery nahi ho sakti. Please address ke saath sahi 6-digit pincode bhejein.",
                 "இந்த பின்கோடுக்கு டெலிவரி செய்ய முடியாது. முகவரியுடன் சரியான 6 இலக்க பின்கோடை அனுப்பவும்."),
+        SAME_ADDRESS(
+                "That's the address we already have. Please send a landmark or a clearer detail with your 6-digit pincode, or tell us a day to try again: %s.",
+                "यह पता हमारे पास पहले से है। कृपया 6 अंकों के पिनकोड के साथ कोई लैंडमार्क या और साफ़ जानकारी भेजें, या दोबारा डिलीवरी के लिए दिन बताएँ: %s।",
+                "Yeh address hamare paas pehle se hai. Please 6-digit pincode ke saath koi landmark ya aur clear detail bhejein, ya dobara delivery ke liye din batayein: %s.",
+                "இந்த முகவரி ஏற்கனவே எங்களிடம் உள்ளது. 6 இலக்க பின்கோடுடன் ஒரு அடையாளக் குறி அல்லது தெளிவான விவரத்தை அனுப்பவும், அல்லது மீண்டும் டெலிவரி செய்ய ஒரு நாளைச் சொல்லவும்: %s."),
+        SAME_ADDRESS_NO_REATTEMPT(
+                "That's the address we already have. Please send a landmark or a clearer detail with your 6-digit pincode.",
+                "यह पता हमारे पास पहले से है। कृपया 6 अंकों के पिनकोड के साथ कोई लैंडमार्क या और साफ़ जानकारी भेजें।",
+                "Yeh address hamare paas pehle se hai. Please 6-digit pincode ke saath koi landmark ya aur clear detail bhejein.",
+                "இந்த முகவரி ஏற்கனவே எங்களிடம் உள்ளது. 6 இலக்க பின்கோடுடன் ஒரு அடையாளக் குறி அல்லது தெளிவான விவரத்தை அனுப்பவும்."),
         PINCODE_UNCHECKED(
                 "We couldn't check that pincode just now. Please send your address again in a few minutes.",
                 "अभी पिनकोड की जाँच नहीं हो पाई। कृपया कुछ मिनट बाद पता दोबारा भेजें।",

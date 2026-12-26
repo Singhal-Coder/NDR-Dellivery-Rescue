@@ -40,6 +40,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.client.ChatClient;
@@ -181,6 +182,47 @@ class AgentOrchestratorTest {
                 .isEqualTo(ConversationState.AWAITING_CONFIRMATION);
         assertThat(agent.handleCustomerMessage(id, "yes").state()).isEqualTo(ConversationState.RESOLVED);
         verify(tmsWrites).executeWrite(any(), eq(new WriteCommand.AddressUpdate("7 Lake View", null, "Pune", "411021")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "House Number 50, House No. 50",
+        "H.No.50, house no 50",
+        "'Flat No. 4, M.G. Road', flat number 4 mg rd",
+        "'Sector 12, near Opposite Park', sec 12 nr opp park"
+    })
+    void addressSpellingsNormaliseAlike(String first, String second) {
+        assertThat(AgentOrchestrator.normalizeAddress(first))
+                .isEqualTo(AgentOrchestrator.normalizeAddress(second));
+    }
+
+    @Test
+    void addressAlreadyOnFileIsNotProposed() {
+        shipment.setAddressLine1("House Number 50");
+        shipments.save(shipment);
+        model(address("House No. 50", "411001"));
+        when(tmsClient.checkPincode("tenant-key", "411001")).thenReturn(new PincodeResponse("411001", true, true));
+
+        AgentReply reply = agent.handleCustomerMessage(id, "House No. 50, 411001");
+
+        assertThat(reply.state()).isEqualTo(ConversationState.AWAITING_REPLY);
+        assertThat(reply.replies()).singleElement().asString().contains("already have", "2026-12-26");
+        assertThat(conversation().getPendingActionJson()).isNull();
+        verifyNoInteractions(tmsWrites);
+    }
+
+    @Test
+    void newLandmarkOnTheSameAddressIsProposed() {
+        shipment.setAddressLine1("House Number 50");
+        shipments.save(shipment);
+        model(new AgentTurnOutput("address_update", "en", null,
+                new AgentTurnOutput.AddressExtract("House No. 50", "Blue water tank", "411001"), "ok"));
+        when(tmsClient.checkPincode("tenant-key", "411001")).thenReturn(new PincodeResponse("411001", true, true));
+
+        AgentReply reply = agent.handleCustomerMessage(id, "House No. 50, by the blue water tank, 411001");
+
+        assertThat(reply.state()).isEqualTo(ConversationState.AWAITING_CONFIRMATION);
+        assertThat(conversation().getPendingActionJson()).contains("Blue water tank");
     }
 
     @Test

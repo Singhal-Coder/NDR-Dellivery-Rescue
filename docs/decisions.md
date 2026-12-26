@@ -158,3 +158,10 @@ Closed by ADR-012: it is no longer a pre-LLM opt-out and goes to the model as ab
 
 - **Problem:** the opener always listed three non-Sunday dates, so a Sunday in the window pushed the third to today + 4, which `IstDateValidator.validate` rejects.
 - **Decision:** `nextValidDeliveryDates` never goes past today + 3 (IST). With a Sunday in the window it offers two dates.
+
+## Hotfix: no-op address updates
+**Status:** locked
+
+- **Problem:** a customer could send the address on file again, and it was proposed and written to the TMS as an update.
+- **Decision:** if the pincode, normalised street and landmark match the shipment (or no landmark is given), nothing is proposed. The customer is asked for more detail or a re-attempt day.
+- **Trade-off:** only spelling, punctuation and common abbreviations are normalised. Reordered or reworded addresses still count as changes, so that real corrections are not blocked.
