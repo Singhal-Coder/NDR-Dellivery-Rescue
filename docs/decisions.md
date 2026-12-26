@@ -165,3 +165,9 @@ Closed by ADR-012: it is no longer a pre-LLM opt-out and goes to the model as ab
 - **Problem:** a customer could send the address on file again, and it was proposed and written to the TMS as an update.
 - **Decision:** if the pincode, normalised street and landmark match the shipment (or no landmark is given), nothing is proposed. The customer is asked for more detail or a re-attempt day.
 - **Trade-off:** only spelling, punctuation and common abbreviations are normalised. Reordered or reworded addresses still count as changes, so that real corrections are not blocked.
+
+## Hotfix: Sunday requests never offer a Monday beyond today + 3
+**Status:** locked
+
+- **Problem:** on a Thursday, a request for Sunday (today + 3) was answered with an offer of Monday (today + 4), which a "yes" booked.
+- **Decision:** `IstDateValidator.validate` proposes Monday only when it is within today + 3 (IST). Otherwise the date is out of range and the customer is shown the valid dates. This narrows ADR-003.

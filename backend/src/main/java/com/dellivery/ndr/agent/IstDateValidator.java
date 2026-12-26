@@ -22,7 +22,9 @@ public class IstDateValidator {
 
     public record SundayNotServiceable(LocalDate requestedSunday, LocalDate suggestedMonday) implements Result {}
 
-    /** Missing, in the past, or more than {@link #MAX_DAY_OFFSET} days ahead. */
+    /**
+     * Missing, in the past, more than {@link #MAX_DAY_OFFSET} days ahead, or a Sunday whose Monday is beyond that.
+     */
     public record OutOfRange(Integer dayOffset) implements Result {}
 
     private final Clock clock;
@@ -45,9 +47,13 @@ public class IstDateValidator {
             return new OutOfRange(dayOffset);
         }
         LocalDate date = today().plusDays(dayOffset);
-        return date.getDayOfWeek() == DayOfWeek.SUNDAY
+        if (date.getDayOfWeek() != DayOfWeek.SUNDAY) {
+            return new Valid(date);
+        }
+        // Monday is offered only if it is inside the window too.
+        return dayOffset < MAX_DAY_OFFSET
                 ? new SundayNotServiceable(date, date.plusDays(1))
-                : new Valid(date);
+                : new OutOfRange(dayOffset);
     }
 
     /**

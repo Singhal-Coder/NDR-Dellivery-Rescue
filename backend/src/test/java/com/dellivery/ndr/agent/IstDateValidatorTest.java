@@ -34,6 +34,16 @@ class IstDateValidatorTest {
     }
 
     @Test
+    void thursdayRequestForSundayDoesNotOfferMondayBeyondTheWindow() {
+        IstDateValidator thursday =
+                new IstDateValidator(Clock.fixed(Instant.parse("2026-12-24T06:00:00Z"), ZoneOffset.UTC));
+
+        assertThat(thursday.validate(3)).isEqualTo(new IstDateValidator.OutOfRange(3));
+        assertThat(thursday.nextValidDeliveryDates(3)).containsExactly(
+                LocalDate.of(2026, 12, 25), LocalDate.of(2026, 12, 26));
+    }
+
+    @Test
     void rejectsOutOfRange() {
         assertThat(dates.validate(-1)).isInstanceOf(IstDateValidator.OutOfRange.class);
         assertThat(dates.validate(4)).isInstanceOf(IstDateValidator.OutOfRange.class);
