@@ -719,10 +719,10 @@ public class AgentOrchestrator {
     /** Fixed wording per language: en, hi, hinglish, ta. */
     private enum Key {
         OPEN_SCHEDULE(
-                "Hi, we couldn't deliver your %s order today as we couldn't reach you. We can re-attempt delivery on another day—which works for you: %s? Morning, afternoon or evening? Reply STOP to opt out.",
-                "नमस्ते, आपसे संपर्क न हो पाने के कारण आज आपका %s ऑर्डर डिलीवर नहीं हो सका। हम किसी और दिन दोबारा डिलीवरी कर सकते हैं—आपके लिए कौन सा दिन ठीक रहेगा: %s? सुबह, दोपहर या शाम? संदेश बंद करने के लिए STOP भेजें।",
-                "Hi, aapse contact nahi ho paya, isliye aaj aapka %s order deliver nahi ho saka. Hum kisi aur din dobara delivery kar sakte hain—aapke liye kaunsa din theek rahega: %s? Morning, afternoon ya evening? Messages band karne ke liye STOP bhejein.",
-                "வணக்கம், உங்களைத் தொடர்புகொள்ள முடியாததால் இன்று உங்கள் %s ஆர்டரை டெலிவரி செய்ய முடியவில்லை. வேறொரு நாளில் மீண்டும் டெலிவரி செய்யலாம்—உங்களுக்கு எந்த நாள் வசதி: %s? காலை, மதியம் அல்லது மாலை? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
+                "Hi, we couldn't deliver your %s order as we couldn't reach you. We can re-attempt delivery on another day—which works for you: %s? Morning, afternoon or evening? Reply STOP to opt out.",
+                "नमस्ते, आपसे संपर्क न हो पाने के कारण आपका %s ऑर्डर डिलीवर नहीं हो सका। हम किसी और दिन दोबारा डिलीवरी कर सकते हैं—आपके लिए कौन सा दिन ठीक रहेगा: %s? सुबह, दोपहर या शाम? संदेश बंद करने के लिए STOP भेजें।",
+                "Hi, aapse contact nahi ho paya, isliye aapka %s order deliver nahi ho saka. Hum kisi aur din dobara delivery kar sakte hain—aapke liye kaunsa din theek rahega: %s? Morning, afternoon ya evening? Messages band karne ke liye STOP bhejein.",
+                "வணக்கம், உங்களைத் தொடர்புகொள்ள முடியாததால் உங்கள் %s ஆர்டரை டெலிவரி செய்ய முடியவில்லை. வேறொரு நாளில் மீண்டும் டெலிவரி செய்யலாம்—உங்களுக்கு எந்த நாள் வசதி: %s? காலை, மதியம் அல்லது மாலை? செய்திகளை நிறுத்த STOP என அனுப்பவும்."),
         OPEN_FUTURE(
                 "Hi, your %s order wasn't delivered as a later delivery was requested. Let's pick the day—which works for you: %s? Morning, afternoon or evening? Reply STOP to opt out.",
                 "नमस्ते, बाद में डिलीवरी का अनुरोध होने के कारण आपका %s ऑर्डर अभी डिलीवर नहीं किया गया। चलिए दिन तय कर लेते हैं—आपके लिए कौन सा दिन ठीक रहेगा: %s? सुबह, दोपहर या शाम? संदेश बंद करने के लिए STOP भेजें।",
