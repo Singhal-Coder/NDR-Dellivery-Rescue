@@ -18,7 +18,7 @@ public class CostCalculator {
     public CostCalculator(
             @Value("${app.llm.input-usd-per-million:0.25}") BigDecimal inputRate,
             @Value("${app.llm.output-usd-per-million:1.50}") BigDecimal outputRate,
-            @Value("${app.llm.inr-per-usd:85}") BigDecimal inrPerUsd) {
+            @Value("${app.llm.inr-per-usd:92.86}") BigDecimal inrPerUsd) {
         this.inputRate = inputRate;
         this.outputRate = outputRate;
         this.inrPerUsd = inrPerUsd;

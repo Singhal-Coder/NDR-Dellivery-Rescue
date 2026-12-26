@@ -30,7 +30,7 @@ Build the core NDR rescue agent:
            String reply_text
        ) {}
        ```
-     - `Usage` metadata (`getPromptTokens()`, `getCompletionTokens()`) → accumulate on `conversations.input_tokens`, `conversations.output_tokens`, and `conversations.estimated_cost_inr` via `CostCalculator` (configurable rate per 1M tokens, default Gemini 3.1 Flash-Lite: `$0.30` input / `$2.50` output at `₹85/$`).
+     - `Usage` metadata (`getPromptTokens()`, `getCompletionTokens()`) → accumulate on `conversations.input_tokens`, `conversations.output_tokens`, and `conversations.estimated_cost_inr` via `CostCalculator` (configurable rate per 1M tokens, default Gemini 3.1 Flash-Lite: `$0.30` input / `$2.50` output at `₹92.86/$`).
    - Do NOT enable `SimpleLoggerAdvisor` on unmasked prompts.
 
 2. **PII Scrubber (`PiiScrubberService`):**

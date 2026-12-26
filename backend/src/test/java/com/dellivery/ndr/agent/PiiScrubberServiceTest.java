@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.dellivery.ndr.domain.Shipment;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class PiiScrubberServiceTest {
 
@@ -26,6 +28,34 @@ class PiiScrubberServiceTest {
     void masksPhoneFormats() {
         assertThat(scrubber.mask("9876543210, +91-9876543210, 919876543210, 98765 43210", shipment()))
                 .isEqualTo("[PHONE], [PHONE], [PHONE], [PHONE]");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "09876543210",
+        "+91-09876543210",
+        "987 654 3210",
+        "9876 543 210",
+        "98765.43210",
+        "98765  43210",
+        "+91 98765-43210",
+        "011-23456789",
+        "0120-2456789",
+        "080-25551234"
+    })
+    void masksTrunkGroupedAndLandlineNumbers(String phone) {
+        assertThat(scrubber.mask("call " + phone + " today", shipment())).isEqualTo("call [PHONE] today");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "I will wait at the bus stop near gate 2, come after 6.30 pm",
+        "pincode 700001 28-12 is fine",
+        "new pincode 600001 2026-12-28",
+        "COD 1499, flat 7, 3rd floor, deliver 28.12.2026"
+    })
+    void leavesNormalTextAlone(String text) {
+        assertThat(scrubber.mask(text, shipment())).isEqualTo(text);
     }
 
     @Test

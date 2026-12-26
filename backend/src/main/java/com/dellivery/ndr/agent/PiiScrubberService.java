@@ -13,15 +13,28 @@ public class PiiScrubberService {
     static final String CUSTOMER_NAME = "[CUSTOMER_NAME]";
     static final String ADDRESS = "[ADDRESS]";
 
-    /** Ten digits starting 6-9, optionally +91, and optionally split 5+5 ("98765 43210"). */
-    private static final Pattern PHONE_PATTERN =
-            Pattern.compile("(?<!\\d)(\\+?91[-\\s]?)?[6-9]\\d{4}[-\\s]?\\d{5}(?!\\d)");
+    /**
+     * Ten digits starting 6-9, optionally after +91 and/or a trunk 0. Written solid or grouped 5+5,
+     * 3+3+4 or 4+3+3. The three-part forms need both separators, so a pincode followed by another
+     * number is not mistaken for a phone.
+     */
+    private static final Pattern MOBILE_PATTERN = Pattern.compile(
+            "(?<!\\d)(?:\\+?91[-.\\s]{0,2})?(?:0[-.\\s]?)?[6-9]"
+                    + "(?:\\d{4}[-.\\s]{0,2}\\d{5}"
+                    + "|\\d{2}[-.\\s]{1,2}\\d{3}[-.\\s]{1,2}\\d{4}"
+                    + "|\\d{3}[-.\\s]{1,2}\\d{3}[-.\\s]{1,2}\\d{3})"
+                    + "(?!\\d)");
+
+    /** STD code with its leading 0, a separator, then the subscriber number. */
+    private static final Pattern LANDLINE_PATTERN =
+            Pattern.compile("(?<!\\d)0\\d{2,4}[-.\\s]{1,2}\\d{6,8}(?!\\d)");
 
     public String mask(String rawText, Shipment shipment) {
         if (rawText == null) {
             return null;
         }
-        String masked = PHONE_PATTERN.matcher(rawText).replaceAll(PHONE);
+        String masked = MOBILE_PATTERN.matcher(rawText).replaceAll(PHONE);
+        masked = LANDLINE_PATTERN.matcher(masked).replaceAll(PHONE);
         // Address first: it may contain the customer's name.
         masked = replaceIgnoreCase(masked, shipment.getAddressLine1(), ADDRESS);
         return replaceIgnoreCase(masked, shipment.getCustomerName(), CUSTOMER_NAME);

@@ -12,25 +12,25 @@ The model reads the customer's message; Java owns every state change, business r
 | 300-conversation eval | **100.0% (300/300)**: EN 94/94 · Hinglish 88/88 · Hindi (Devanagari) 69/69 · Tamil 49/49 (275 LLM calls, 0 failed after retries) |
 | Held-out generalization (40 unseen conversations) | **100.0% (40/40)**: phrasing/typos 12/12 · Sunday chains 6/6 · pincode retries 5/5 · trap/abuse 9/9 · confirmation styles 8/8 |
 | Turn latency (300-conversation run, server-side) | Fast-path / zero-LLM (44.9%): **p50 15.7 ms** (p95 28.8 ms) · LLM (55.1%): **p50 766.3 ms** (p95 1,228.2 ms) |
-| AI cost per rescued shipment | **₹0.0550** against a ₹10 ceiling (₹10.0594 total across 183 rescued shipments) |
+| AI cost per rescued shipment | **₹0.0601** against a ₹10 ceiling (₹10.9896 total across 183 rescued shipments) |
 | Adversarial and prompt-injection suite (live model) | **10/10 passed**, plus 43 offline deterministic safety tests |
 | Live red-team audit (EC2) | **13/13 vectors passed** (7 API, 6 headed browser) |
 | Offline test suite (`mvn test`) | **200 run, 0 failures, 12 skipped** (10 live adversarial, 2 eval harness runs) |
 
 The 300-conversation run uses the provided sample set, and the 40-conversation held-out set is author-written unseen wording, not an independent blind set. Latency is server-side agent time with a mocked TMS. Details: [eval report](docs/eval_report.md).
 
-> **RTO economics:** at **₹0.0550 AI cost per rescued shipment** against the pilot brief's **₹150–₹200 per RTO**, each avoided RTO returns about **2,700×–3,600×** the AI spend (the cost is ~182× under Ritu's ₹10 ceiling).
+> **RTO economics:** at **₹0.0601 AI cost per rescued shipment** against the pilot brief's **₹150–₹200 per RTO**, each avoided RTO returns about **2,500×–3,300×** the AI spend (the cost is ~166× under Ritu's ₹10 ceiling).
 > "Rescued" in the evals means a correct `reattempt`, `address_update` or `prepaid` action against a mocked TMS, **not** a doorstep delivery, so the multiple is a best case and covers AI cost only.
 
 ### Engineering Optimization (Baseline → Final)
 
-Same 300-conversation sample set; earlier figures are the versions of the [eval report](docs/eval_report.md) committed at each milestone.
+Same 300-conversation sample set; earlier figures are the versions of the [eval report](docs/eval_report.md) committed at each milestone. Rupee costs are recalculated at ₹92.86/$ from each run's recorded token counts (the runs logged them at ₹85/$).
 
 | Measure | Baseline (M6) | M9 | Final |
 |---|---|---|---|
 | Accuracy | 96.0% (288/300) | 97.7% (293/300) | **100.0% (300/300)**, plus **40/40** held-out |
 | LLM calls | 479 | 484 | **275** (M10 deterministic confirmation fast-path) |
-| AI cost per rescued shipment | ₹0.0749 | ₹0.0925 | **₹0.0550** |
+| AI cost per rescued shipment | ₹0.0818 | ₹0.1010 | **₹0.0601** |
 
 In the final run, **44.9%** of turns made no model call (**p50 15.7 ms**); the earlier runs did not record latency.
 

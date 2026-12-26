@@ -16,7 +16,7 @@ Keep it sharp, concrete, and scannable—no marketing fluff:
    - Compact **Results Table**:
      - 300-Conversation Eval: **100.0% (300/300)** across EN, Hinglish, Hindi (Devanagari), and Tamil
      - Live Adversarial & Prompt-Injection Suite: **10/10 passed** (plus 43 offline deterministic safety tests)
-     - Cost per Rescued Shipment: **₹0.0550** (vs. ₹10 ceiling; 275 LLM calls for 300 conversations)
+     - Cost per Rescued Shipment: **₹0.0601** (vs. ₹10 ceiling; 275 LLM calls for 300 conversations)
      - Offline Test Suite: exact current `mvn test` count
 
 2. **High-Level Architecture (ASCII Diagram)**

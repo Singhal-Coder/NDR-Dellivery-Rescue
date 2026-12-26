@@ -42,9 +42,10 @@ Server-side agent time with a mocked TMS and in-memory database; network to the 
 - Input tokens: 347547
 - Output tokens (including thinking): 20973
 - Total tokens: 368520
-- Total cost: ₹10.0594
+- Total cost: ₹10.9896
 - Rescued shipments (correct reattempt, address_update or prepaid): 183
-- **Cost per rescued shipment: ₹0.0550**
+- **Cost per rescued shipment: ₹0.0601**
+- Rupee costs are recalculated at ₹92.86/$ from this run's recorded token counts (the run logged them at ₹85/$).
 
 ## Failures (0, first 0 shown)
 

@@ -39,3 +39,7 @@ app:
     interval-ms: 60000
   reminder:
     timeout-minutes: 30
+  llm:
+    input-usd-per-million: 0.25
+    output-usd-per-million: 1.50
+    inr-per-usd: 92.86

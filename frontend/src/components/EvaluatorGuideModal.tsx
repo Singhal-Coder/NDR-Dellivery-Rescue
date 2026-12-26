@@ -65,7 +65,7 @@ const ITEMS: Item[] = [
     title: 'Eval harness and cost',
     check: 'Check the recorded accuracy and AI cost per rescued shipment in docs/eval_report.md.',
     targets: [],
-    metrics: ['300/300', '40/40 held-out', '₹0.0550/rescue'],
+    metrics: ['300/300', '40/40 held-out', '₹0.0601/rescue'],
   },
   {
     id: 'G2',

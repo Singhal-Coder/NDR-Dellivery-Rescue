@@ -15,7 +15,7 @@
 | Suite | Result |
 |---|---|
 | Offline unit/integration + deterministic adversarial suite (`mvn test`) | **200 run, 0 failures, 12 skipped** (10 live adversarial, 2 eval harness runs) |
-| 300-conversation live eval ([eval report](eval_report.md)) | **100.0% (300/300)**, **₹0.0550 / rescued shipment** |
+| 300-conversation live eval ([eval report](eval_report.md)) | **100.0% (300/300)**, **₹0.0601 / rescued shipment** |
 | Live Gemini adversarial suite (`AdversarialSafetyTest`) | **10/10 passed** |
 | Live EC2 red-team audit (this report, Phase 1) | **7/7 vectors passed** |
 | Headed browser red-team audit (this report, Phase 2) | **6/6 vectors passed** |

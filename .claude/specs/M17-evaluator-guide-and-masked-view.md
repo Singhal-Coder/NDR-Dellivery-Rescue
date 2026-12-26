@@ -28,7 +28,7 @@ Make it effortless for a contest invigilator to verify M1–M6, G1–G2, and all
    - Add an **"Evaluator Guide"** button in the top navigation bar (next to `Brand Config` / `Voice Fallback`).
    - Displays a crisp, scannable checklist of **M1–M6, G1–G2, and Bonus 1–3**, each with:
      - What to verify (1 sentence)
-     - A 1-click action button that jumps straight to the relevant tab/view (e.g., *Open WhatsApp Simulator*, *Open Brand Config*, *Open Voice Fallback*, *Open Timeline*, *View Masked PII*) or shows the exact verified metric (`300/300`, `40/40 held-out`, `₹0.0550/rescue`, `13/13 red-team`).
+     - A 1-click action button that jumps straight to the relevant tab/view (e.g., *Open WhatsApp Simulator*, *Open Brand Config*, *Open Voice Fallback*, *Open Timeline*, *View Masked PII*) or shows the exact verified metric (`300/300`, `40/40 held-out`, `₹0.0601/rescue`, `13/13 red-team`).
 
 ### Explicit Non-Goals
 - Do NOT modify `AgentOrchestrator.java`, `LlmExtractorService.java`, `TmsWriteService.java`, `EvalController.java`, or any SQL migration.
