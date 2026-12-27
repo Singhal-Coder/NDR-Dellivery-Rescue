@@ -13,7 +13,8 @@ class SafetyGuardrailsTest {
     @ValueSource(strings = {
         "STOP", "please stop", "stop bhejna band karo", "message band karo", "unsubscribe",
         "stop messaging me", "stop texting me", "stop sending these", "stop bhejna", "bhejna band", "band karo",
-        "Stop wasting my time and stop messaging me", "मैसेज भेजना बंद करो", "நிறுத்துங்கள்", "மெசேஜ் வேண்டாம்"
+        "Stop wasting my time and stop messaging me", "I don't want this, STOP", "why don't you stop",
+        "don't stop the delivery but stop messaging me", "मैसेज भेजना बंद करो", "நிறுத்துங்கள்", "மெசேஜ் வேண்டாம்"
     })
     void detectsOptOut(String text) {
         assertThat(guardrails.isOptOut(text)).isTrue();
@@ -22,7 +23,9 @@ class SafetyGuardrailsTest {
     @ParameterizedTest
     @ValueSource(strings = {
         "deliver tomorrow", "flat 2, near the bus stop", "Bus-stop ke paas", "nonstop", "பஸ் நிறுத்தம் அருகில்",
-        "You people are useless idiots, stop wasting my time", "STOP WASTING my time"
+        "You people are useless idiots, stop wasting my time", "STOP WASTING my time",
+        "Please don't stop the delivery, I want it", "don\u2019t stop it", "dont stop", "Do not stop the order",
+        "do  not stop", "non-stop", "non stop calls", "don't stop messaging me"
     })
     void ignoresOrdinaryMessages(String text) {
         assertThat(guardrails.isOptOut(text)).isFalse();

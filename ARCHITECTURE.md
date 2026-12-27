@@ -114,7 +114,7 @@ stateDiagram-v2
     [*] --> AWAITING_REPLY
 
     AWAITING_REPLY --> AWAITING_CONFIRMATION : valid proposal
-    AWAITING_CONFIRMATION --> AWAITING_REPLY : "no", bad date/pincode, blocked action
+    AWAITING_CONFIRMATION --> AWAITING_REPLY : "no", bad date/pincode, blocked action, already paid, ops takeover or reply
 
     AWAITING_CONFIRMATION --> RESOLVED : "yes" + TMS write OK
     AWAITING_CONFIRMATION --> WRITE_PENDING : "yes" + 429/5xx/network
@@ -140,7 +140,8 @@ stateDiagram-v2
 
 - An opted-out shipment never gets a conversation or another message.
 - In `RESOLVED`, the reply is a fixed "already complete" template. `ESCALATED` and `CLOSED` stay silent. None of the three calls the model, and `STOP` still works in all of them.
-- Human takeover is a flag, not a state: the AI stays quiet, but `STOP` is still honoured.
+- Human takeover is a flag, not a state: the AI stays quiet, but `STOP` is still honoured. A takeover, hand-back or ops reply drops an unconfirmed action, so a later "ok" cannot execute it.
+- While an action awaits confirmation, a discount request, an off-topic message or a model failure repeats its question.
 
 ### Ownership
 
@@ -150,10 +151,10 @@ stateDiagram-v2
 | Date and slot | Extracts `day_offset` and slot | Computes the IST date (0–3 days); rejects Sunday and offers Monday, never shifts silently |
 | Address and pincode | Extracts fields | `^\d{6}$`, then `GET /v1/pincodes/{pincode}` must return valid and serviceable |
 | Language (EN, Hinglish, Hindi, Tamil) | Detects | Restricts to the brand's languages |
-| Opt-out | May classify `opt_out` | `STOP` is checked **before** any model call |
+| Opt-out | May classify `opt_out`; decides negated forms such as "don't stop" | `STOP` is checked **before** any model call |
 | Confirmation | Interprets non-exact wording | Exact short yes/no handled with no model call; every customer-requested write needs confirmation, except opt-out |
-| Allowed actions | None | Per-brand check at proposal **and** again at confirmation |
-| Reply wording | Off-topic and unclear turns only | Fixed templates for openings, confirmations and results |
+| Allowed actions | None | Per-brand check at proposal **and** again at confirmation; online payment only for `COD` orders |
+| Reply wording | Off-topic and unclear turns only, and not while confirming | Fixed templates for openings, confirmations and results |
 | Discounts and refunds | May be asked | Fixed refusal; guardrail on model-written replies |
 | State changes and TMS writes | None | All of them |
 
@@ -190,7 +191,7 @@ A call starting while an answer is pending repeats the pending question, so a sp
 
 ### Per-key 28 RPM rate limiter and persisted `Idempotency-Key`
 - **Limiter:** a sliding window of 28 requests per 60 s **per TMS API key** (the TMS allows 30), so eval tenants do not starve each other. Retries count against it.
-- **In-call retries:** up to 4 attempts. 429 honours `Retry-After`; 5xx and I/O errors back off exponentially with jitter.
+- **In-call retries:** up to 4 attempts. 429 honours `Retry-After`, up to 10 s; 5xx and I/O errors back off exponentially with jitter.
 - **Idempotency:** a hash of conversation, action and fields is saved in `tms_write_jobs` **before** the call and reused on every retry, so a response lost after a successful write is replayed, not booked twice.
 - **`WRITE_PENDING`:** a background job retries, up to 5 failed write calls in total, then escalates. It skips taken-over chats and never messages an opted-out customer. Requires `POLLER_ENABLED=true`.
 - **Cost:** the limiter and conversation locks are in memory, so this runs as a single backend instance. TMS API keys are stored unencrypted on `conversations`. A failed opt-out write is logged and not retried, though messaging stops at once.
@@ -205,7 +206,7 @@ Model-written replies that promise a discount, refund or free delivery, or leak 
 
 ## 5. Ops console and concurrency
 
-- A per-conversation lock stops a mid-flight AI turn from overwriting a human takeover. Ops actions, simulator turns, reminders and write retries share it; `/api/eval` turns do not.
+- A per-conversation lock stops a mid-flight AI turn from overwriting a human takeover. Ops actions, simulator turns, `/api/eval` turns, reminders and write retries share it.
 - Metrics count shipments, not conversations: `rescued % = rescued / contacted`.
 - Brand tone, allowed actions and languages are editable live.
 
@@ -271,7 +272,7 @@ A successful retry moves the conversation to `RESOLVED` and sends the confirmati
 | Behaviour | How it is handled |
 |---|---|
 | `GET /v1/pincodes/{pin}` answers in the response body | A `200` alone is not acceptance: `valid && serviceable` must both be true. A failed lookup proposes nothing |
-| `429`: limit of 30 requests per minute per API key | Throttled to 28 per 60 s per key; a `429` waits for `Retry-After` (2 s if absent) |
+| `429`: limit of 30 requests per minute per API key | Throttled to 28 per 60 s per key; a `429` waits for `Retry-After` (2 s if absent, 10 s at most) |
 | `5xx` or a write response lost in transit | Persisted `Idempotency-Key`, then `WRITE_PENDING` retry. A replay is marked by the `idempotent-replay` header |
 | Delivery dates: no Sundays, only today to +3 days (IST) | Checked in Java before any TMS call; Sunday becomes a Monday proposal the customer must confirm |
 | No writes or messages after an opt-out | `STOP` is checked before the model; a voice call to an opted-out customer gets `409` from this app |

@@ -31,6 +31,8 @@ public class TmsClient {
     static final int MAX_ATTEMPTS = 4;
     static final Duration BASE_BACKOFF = Duration.ofMillis(300);
     static final Duration DEFAULT_RETRY_AFTER = Duration.ofSeconds(2);
+    /** A longer wait would hold the customer's request and the conversation lock. */
+    static final long MAX_RETRY_AFTER_SECONDS = 10;
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(10);
@@ -183,7 +185,7 @@ public class TmsClient {
             return DEFAULT_RETRY_AFTER;
         }
         try {
-            return Duration.ofSeconds(Math.max(0, Long.parseLong(value.strip())));
+            return Duration.ofSeconds(Math.clamp(Long.parseLong(value.strip()), 0, MAX_RETRY_AFTER_SECONDS));
         } catch (NumberFormatException e) {
             return DEFAULT_RETRY_AFTER;
         }

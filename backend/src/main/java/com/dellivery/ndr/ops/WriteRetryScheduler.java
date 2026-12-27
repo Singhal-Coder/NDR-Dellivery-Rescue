@@ -127,7 +127,7 @@ public class WriteRetryScheduler {
         resolve(reload(id), action, response);
     }
 
-    /** Eval turns do not take the conversation lock, so the row is read again after the TMS call. */
+    /** The TMS call can be slow, so the row is read again after it. */
     private Conversation reload(String id) {
         return conversations.findById(id).orElseThrow();
     }

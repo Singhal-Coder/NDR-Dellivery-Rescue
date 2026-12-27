@@ -14,6 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.dellivery.ndr.agent.AgentTurnOutput;
 import com.dellivery.ndr.agent.LlmExtractorService;
+import com.dellivery.ndr.domain.ConversationState;
 import com.dellivery.ndr.repository.ConversationRepository;
 import com.dellivery.ndr.repository.MessageRepository;
 import com.dellivery.ndr.repository.ShipmentRepository;
@@ -26,8 +27,16 @@ import com.dellivery.ndr.tms.TmsWriteResponse;
 import com.dellivery.ndr.tms.WriteCommand;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -100,6 +109,62 @@ class EvalControllerTest {
         // A re-ingest must not clear the opt-out.
         postStart().andExpect(status().isOk()).andExpect(jsonPath("$.messages").isEmpty());
         assertThat(shipments.findById(AWB).orElseThrow().isOptedOut()).isTrue();
+    }
+
+    @Test
+    void concurrentStartsForOneAwbAllSucceed() throws Exception {
+        ndrExists();
+        for (int round = 0; round < 10; round++) {
+            assertThat(inParallel(6, () -> postStart().andReturn().getResponse().getStatus())).containsOnly(200);
+            cleanUp();
+        }
+    }
+
+    /** The STOP waits for the turn in flight, so nothing is written or said after it. */
+    @Test
+    void stopDuringATurnIsNotOverwritten() throws Exception {
+        ndrExists();
+        String id = start();
+        CountDownLatch modelCalled = new CountDownLatch(1);
+        when(llm.extract(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            modelCalled.countDown();
+            Thread.sleep(300);
+            return new LlmExtractorService.Extraction(new AgentTurnOutput("rto", "en", null, null, "ok"), 1, 1);
+        });
+        when(tmsClient.write(eq(KEY), eq(AWB), any(), anyString())).thenReturn(new TmsClient.WriteOutcome(
+                new TmsWriteResponse(AWB, "NDR", null, null, null, null, true), 1, false));
+
+        try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+            Future<ResultActions> turn = pool.submit(() -> send(id, "return it"));
+            assertThat(modelCalled.await(10, TimeUnit.SECONDS)).isTrue();
+            send(id, "STOP").andExpect(status().isOk()).andExpect(jsonPath("$.messages.length()").value(1));
+            turn.get().andExpect(status().isOk());
+        }
+
+        assertThat(conversations.findById(id).orElseThrow().getState()).isEqualTo(ConversationState.OPTED_OUT);
+        assertThat(messages.findByConversationIdOrderByCreatedAtAscIdAsc(id).getLast().getContent())
+                .contains("won't message you again");
+    }
+
+    @Test
+    void textOverTheLimitIsRejectedBeforeTheModel() throws Exception {
+        ndrExists();
+        model("unclear");
+        String id = start();
+
+        send(id, "a".repeat(4001)).andExpect(status().isBadRequest());
+        verifyNoInteractions(llm);
+        send(id, "a".repeat(4000)).andExpect(status().isOk()).andExpect(jsonPath("$.messages.length()").value(1));
+    }
+
+    private static <T> List<T> inParallel(int count, Callable<T> task) throws Exception {
+        List<T> results = new ArrayList<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(count)) {
+            for (Future<T> f : pool.invokeAll(Collections.nCopies(count, task))) {
+                results.add(f.get());
+            }
+        }
+        return results;
     }
 
     @Test

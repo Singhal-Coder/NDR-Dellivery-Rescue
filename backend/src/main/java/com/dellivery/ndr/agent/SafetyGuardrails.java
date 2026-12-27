@@ -12,13 +12,14 @@ public class SafetyGuardrails {
 
     /**
      * "bus stop" and the like are address landmarks, and "stop wasting my time" is abuse for the model to classify;
-     * neither is an opt-out. Any other "stop" in the same message still counts.
+     * neither is an opt-out. Nor is a negated stop ("don't stop the delivery"), which the model classifies. Any other
+     * "stop" in the same message still counts.
      */
     private static final List<Pattern> OPT_OUT = compile(
-            "(?<!\\b(?:bus|auto|taxi|metro)[\\s-]{0,2})\\bstop\\b(?![\\s-]+wasting\\b)",
+            "(?<!\\b(?:bus|auto|taxi|metro)[\\s-]{0,2})(?<!\\b(?:do\\s{1,3}not|don['\u2019]?t|non)[\\s-]{1,3})"
+                    + "\\bstop\\b(?![\\s-]+wasting\\b)",
             "\\bband\\s+kar(?:o|do|\\s+do)\\b",
             "\\bbhejna\\s+band\\b",
-            "\\bstop\\s+messaging\\b",
             "\\bunsubscribe\\b",
             "बंद\\s+कर(?:ो|ें|\\s*दो|\\s*दीजिए)",
             "भेजना\\s+बंद",

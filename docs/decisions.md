@@ -171,3 +171,13 @@ Closed by ADR-012: it is no longer a pre-LLM opt-out and goes to the model as ab
 
 - **Problem:** on a Thursday, a request for Sunday (today + 3) was answered with an offer of Monday (today + 4), which a "yes" booked.
 - **Decision:** `IstDateValidator.validate` proposes Monday only when it is within today + 3 (IST). Otherwise the date is out of range and the customer is shown the valid dates. This narrows ADR-003.
+
+## ADR-016: Pre-launch audit fixes
+**Status:** locked
+
+- **Eval hooks take the locks.** A start locks the AWB, and a message goes through `OpsService.customerMessage`. Before, two starts for a new AWB could return `500`, and a turn in flight could overwrite a `STOP` or a takeover. This supersedes the "`/api/eval` turns do not take it" note in ADR-008. **Trade-off:** requests for one conversation now queue, and a text over 4,000 characters gets `400` (it was accepted before).
+- **A pending action is confirmed only by an answer to its own question.** While confirming, a discount request, an off-topic message or a model failure repeats the question. A takeover change or an ops reply drops the unconfirmed action. `WRITE_PENDING` is untouched, because the customer already confirmed it.
+- **Negated "stop" is not a pre-LLM opt-out** ("don't stop", "do not stop", "non-stop"); the model classifies it. The separate `stop messaging` pattern is removed: the `stop` pattern covers it, and it would have matched "don't stop messaging".
+- **"Cancel" is no longer a fast "no",** because the return question itself says "cancel delivery". It costs one model call.
+- **Online payment is offered only for `COD` orders.** Others are told the order is already paid.
+- **`Retry-After` is capped at 10 s.** **Trade-off:** a longer limit uses up the 4 attempts, and the write then goes to `WRITE_PENDING`.

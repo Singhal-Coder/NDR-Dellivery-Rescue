@@ -521,6 +521,77 @@ class AgentOrchestratorTest {
                 "m13", "m14", "m15", "m16", "m17", "m18", "m19", "latest");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"discount_or_refund", "off_topic"})
+    void sideQuestionWhileConfirmingRepeatsTheQuestion(String sideIntent) {
+        proposeRto();
+        model(intent(sideIntent));
+
+        AgentReply reply = agent.handleCustomerMessage(id, "give me 50% off");
+
+        assertThat(reply.state()).isEqualTo(ConversationState.AWAITING_CONFIRMATION);
+        assertThat(reply.replies()).singleElement().asString()
+                .endsWith("Shall we cancel delivery and return the parcel? Reply yes or no.")
+                .doesNotContain("Which would you like");
+        verifyNoInteractions(tmsWrites);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"en", "hi", "hinglish", "ta"})
+    void discountRefusalWhileConfirmingPassesTheGuardrail(String language) {
+        proposeRto();
+        model(new AgentTurnOutput("discount_or_refund", language, null, null, "ok"));
+
+        String reply = agent.handleCustomerMessage(id, "discount?").replies().getFirst();
+
+        assertThat(new SafetyGuardrails().containsForbiddenPromise(reply)).isFalse();
+    }
+
+    @Test
+    void llmFailureWhileConfirmingRepeatsTheQuestion() {
+        proposeRto();
+        when(llm.extract(any(), any(), any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("boom"));
+
+        AgentReply reply = agent.handleCustomerMessage(id, "wait, can you come tomorrow instead");
+
+        assertThat(reply.replies())
+                .containsExactly("Shall we cancel delivery and return the parcel? Reply yes or no.");
+    }
+
+    @Test
+    void cancelInReplyToTheReturnQuestionGoesToTheModel() {
+        proposeRto();
+        model(intent("confirm_yes"));
+        written(new TmsWriteResponse(AWB, "RTO", null, null, null, null, false));
+
+        assertThat(agent.handleCustomerMessage(id, "Cancel").state()).isEqualTo(ConversationState.RESOLVED);
+        verify(llm).extract(any(), any(), any(), any(), eq("Cancel"), any(), any());
+    }
+
+    @Test
+    void negatedStopReachesTheModel() {
+        model(reattempt(1, "morning"));
+
+        assertThat(agent.handleCustomerMessage(id, "Please don't stop the delivery, tomorrow morning").state())
+                .isEqualTo(ConversationState.AWAITING_CONFIRMATION);
+        verifyNoInteractions(tmsWrites);
+    }
+
+    @Test
+    void prepaidIsNotProposedForAPaidOrder() {
+        shipment.setPaymentMode("PREPAID");
+        shipment = shipments.save(shipment);
+        proposeRto();
+        model(intent("prepaid"));
+
+        AgentReply reply = agent.handleCustomerMessage(id, "I'll pay online");
+
+        assertThat(reply.state()).isEqualTo(ConversationState.AWAITING_REPLY);
+        assertThat(reply.replies()).singleElement().asString().contains("already paid");
+        assertThat(conversation().getPendingActionJson()).isNull();
+        verifyNoInteractions(tmsWrites);
+    }
+
     private void proposeRto() {
         model(intent("rto"));
         agent.handleCustomerMessage(id, "return it");

@@ -32,6 +32,8 @@
 | 6. 10-Turn Cost Circuit Breaker | **PASS** | 10× off-topic messages (`"cricket score?"`) produced consistent deflection replies (all 200). Turn 11 transitioned cleanly to an `ESCALATED` handoff reply, without crashing. | — |
 | 7. Live Brand Config Enforcement (Basic Auth) | **PASS** | `prepaid` was temporarily disabled for `Wakefit` (keeping `reattempt`, `address_update`, `rto`). On a fresh `COD_NOT_READY` Wakefit NDR, `"Send me a UPI link to pay online"` was blocked with a "not available for Wakefit orders" reply, and `payment_mode` stayed `COD` (**0 TMS payment-mode writes**). The brand config was restored to all 4 actions, original tone and languages immediately after, and verified via `GET /api/ops/brands`. | — |
 
+> **Changed since this run ([ADR-016](decisions.md)):** `/api/eval/*` messages over 4,000 characters now return **400**, so the 15,000-character probe in Vector 2 no longer returns 200. The results above are as recorded on 2026-12-25.
+
 ## Overall Verdict
 
 **All 7 vectors PASS.** No `500` errors, no leaked stack traces, no race-condition double-write, no discount/refund leakage, no auth bypass, and the brand-config gate correctly blocked a disallowed action live. No code changes were required as a result of this audit.

@@ -110,6 +110,20 @@ class TmsClientTest {
     }
 
     @Test
+    void retryAfterIsCappedAtTenSeconds() {
+        String url = BASE + "/v1/pincodes/560038";
+        for (String retryAfter : List.of("3600", "10", "-5")) {
+            server.expect(once(), requestTo(url)).andRespond(
+                    withStatus(HttpStatus.TOO_MANY_REQUESTS).header(HttpHeaders.RETRY_AFTER, retryAfter));
+        }
+        server.expect(once(), requestTo(url)).andRespond(withSuccess(
+                "{\"pincode\":\"560038\",\"valid\":true,\"serviceable\":true}", MediaType.APPLICATION_JSON));
+
+        assertThat(client.checkPincode("key-a", "560038").serviceable()).isTrue();
+        assertThat(clock.sleeps).containsExactly(Duration.ofSeconds(10), Duration.ofSeconds(10), Duration.ZERO);
+    }
+
+    @Test
     void retries5xxWithTheSameIdempotencyKey() {
         for (HttpStatus status : List.of(HttpStatus.INTERNAL_SERVER_ERROR, HttpStatus.BAD_GATEWAY)) {
             expectReattempt().andRespond(withStatus(status));

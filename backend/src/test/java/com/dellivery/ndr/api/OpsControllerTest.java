@@ -246,6 +246,39 @@ class OpsControllerTest {
     }
 
     @Test
+    void takeoverOrOpsReplyDropsAnUnconfirmedAction() throws Exception {
+        shipment("AWB-A", "Plum", "CUSTOMER_REFUSED", "Asha Verma");
+        for (String[] call : new String[][] {{"/takeover", "{\"takeover\":true}"}, {"/reply", "{\"text\":\"Tomorrow?\"}"}}) {
+            String id = pendingRto(ConversationState.AWAITING_CONFIRMATION);
+
+            postJson(BASE + "/" + id + call[0], call[1])
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.state").value("AWAITING_REPLY"));
+
+            assertThat(conversations.findById(id).orElseThrow().getPendingActionJson()).isNull();
+        }
+    }
+
+    @Test
+    void takeoverKeepsAWriteTheCustomerAlreadyConfirmed() throws Exception {
+        shipment("AWB-A", "Plum", "CUSTOMER_REFUSED", "Asha Verma");
+        String id = pendingRto(ConversationState.WRITE_PENDING);
+
+        postJson(BASE + "/" + id + "/takeover", "{\"takeover\":true}")
+                .andExpect(jsonPath("$.state").value("WRITE_PENDING"));
+
+        assertThat(conversations.findById(id).orElseThrow().getPendingActionJson()).isNotNull();
+    }
+
+    private String pendingRto(ConversationState state) {
+        String id = conversation("AWB-A", state, "en", false);
+        Conversation c = conversations.findById(id).orElseThrow();
+        c.setPendingActionJson("{\"type\":\"RTO\"}");
+        conversations.save(c);
+        return id;
+    }
+
+    @Test
     void opsReplyIsRefusedAfterOptOut() throws Exception {
         Shipment s = shipment("AWB-A", "Plum", "COD_NOT_READY", "Asha Verma");
         String optedOut = conversation("AWB-A", ConversationState.OPTED_OUT, "en", false);

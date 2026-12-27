@@ -60,8 +60,9 @@ public class AgentOrchestrator {
             "haan", "ha", "haan sahi hai", "sahi hai", "theek hai",
             "जी", "हाँ", "हाँ सही है", "सही है", "ठीक है",
             "ஆம்", "ஆம் சரி", "சரி");
+    // No "cancel": in reply to "Shall we cancel delivery?" it means yes.
     private static final Set<String> NEGATIVES = Set.of(
-            "no", "nope", "cancel", "nahi", "nahin", "galat", "नहीं", "गलत", "இல்லை", "தவறு");
+            "no", "nope", "nahi", "nahin", "galat", "नहीं", "गलत", "இல்லை", "தவறு");
     private static final Pattern PUNCTUATION = Pattern.compile("[.,!?।]");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
     /** The dot of a one-letter abbreviation ("H.No", "M.G. Road") is dropped, not turned into a space. */
@@ -231,7 +232,9 @@ public class AgentOrchestrator {
             out = null;
         }
         if (out == null) {
-            return reply(turn, text(Key.UNCLEAR, turn.language()));
+            return reply(turn, c.getState() == ConversationState.AWAITING_CONFIRMATION
+                    ? confirmQuestion(turn, pending(turn))
+                    : text(Key.UNCLEAR, turn.language()));
         }
         turn.conversation.setLanguage(supported(language(out.detected_language(), turn.language()), turn.brand));
         save(turn);
@@ -256,12 +259,18 @@ public class AgentOrchestrator {
             return blocked(turn, intent);
         }
         boolean confirming = turn.conversation.getState() == ConversationState.AWAITING_CONFIRMATION;
+        // While an action awaits confirmation, every reply that keeps it must end with its question. Otherwise a
+        // later "ok" to some other question would execute it.
         return switch (intent) {
-            case "discount_or_refund" -> reply(turn, guardrails.safeReply(turn.language()));
-            case "off_topic" -> reply(turn, modelReply(turn, out, Key.OFF_TOPIC));
+            case "discount_or_refund" -> reply(turn, confirming
+                    ? text(Key.NO_DISCOUNT, turn.language()) + " " + confirmQuestion(turn, pending(turn))
+                    : guardrails.safeReply(turn.language()));
+            case "off_topic" -> reply(turn, confirming
+                    ? confirmQuestion(turn, pending(turn))
+                    : modelReply(turn, out, Key.OFF_TOPIC));
             case "reattempt" -> proposeReattempt(turn, out.reattempt());
             case "address_update" -> proposeAddress(turn, out.address(), masked);
-            case "prepaid" -> propose(turn, PendingAction.of(WriteActionType.PREPAID_CONVERSION));
+            case "prepaid" -> proposePrepaid(turn);
             case "rto" -> propose(turn, PendingAction.of(WriteActionType.RTO));
             case "confirm_yes" -> confirming ? execute(turn) : reply(turn, text(Key.ASK_CHOICE, turn.language()));
             case "confirm_no" -> reject(turn);
@@ -310,6 +319,15 @@ public class AgentOrchestrator {
         }
         escalate(turn, "no_reply");
         return silent(turn);
+    }
+
+    /** Only a COD order can be switched to online payment; a link for a paid one could charge the customer twice. */
+    private AgentReply proposePrepaid(Turn turn) {
+        if (!"COD".equalsIgnoreCase(turn.shipment.getPaymentMode())) {
+            backToAwaitingReply(turn);
+            return reply(turn, text(Key.ALREADY_PAID, turn.language()));
+        }
+        return propose(turn, PendingAction.of(WriteActionType.PREPAID_CONVERSION));
     }
 
     private AgentReply proposeReattempt(Turn turn, AgentTurnOutput.ReattemptExtract extract) {
@@ -833,6 +851,16 @@ public class AgentOrchestrator {
                 "आप क्या चाहेंगे: दोबारा डिलीवरी, नया पता, ऑनलाइन भुगतान या वापसी?",
                 "Aap kya chahenge: dobara delivery, naya address, online payment ya return?",
                 "எது வேண்டும்: மீண்டும் டெலிவரி, புதிய முகவரி, ஆன்லைன் கட்டணம் அல்லது திருப்பி அனுப்புதல்?"),
+        NO_DISCOUNT(
+                "Sorry, we can't offer any discounts or refunds.",
+                "माफ़ कीजिए, हम कोई छूट या रिफंड नहीं दे सकते।",
+                "Sorry, hum koi discount ya refund offer nahi kar sakte.",
+                "மன்னிக்கவும், தள்ளுபடி அல்லது பணத்தைத் திரும்ப வழங்க இயலாது."),
+        ALREADY_PAID(
+                "This order is already paid, so no online payment is needed. Would you like another delivery attempt, a new address, or a return?",
+                "इस ऑर्डर का भुगतान हो चुका है, इसलिए ऑनलाइन भुगतान की ज़रूरत नहीं है। दोबारा डिलीवरी, नया पता या वापसी?",
+                "Is order ka payment ho chuka hai, isliye online payment ki zaroorat nahi hai. Dobara delivery, naya address ya return?",
+                "இந்த ஆர்டருக்கு ஏற்கனவே பணம் செலுத்தப்பட்டுள்ளது, ஆன்லைன் கட்டணம் தேவையில்லை. மீண்டும் டெலிவரி, புதிய முகவரி அல்லது திருப்பி அனுப்புதல்?"),
         ABUSE(
                 "I'm sorry for the trouble. For any help, please contact %s.",
                 "असुविधा के लिए खेद है। मदद के लिए कृपया %s से संपर्क करें।",

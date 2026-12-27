@@ -97,7 +97,7 @@ public class OpsService {
      * Serialises work on one conversation (or AWB). The agent saves the whole conversation row after the model
      * call, so without this a takeover made during a turn would be overwritten. Single instance only.
      */
-    <T> T locked(String key, Supplier<T> work) {
+    public <T> T locked(String key, Supplier<T> work) {
         ReentrantLock lock = locks[Math.floorMod(key.hashCode(), locks.length)];
         lock.lock();
         try {
@@ -215,12 +215,24 @@ public class OpsService {
                 Conversation c = conversation(id);
                 if (c.isHumanTakeover() != takeover) {
                     c.setHumanTakeover(takeover);
+                    dropUnconfirmedAction(c);
                     conversations.save(c);
                     addEvent(c.getAwb(), id, "HUMAN_TAKEOVER", TimelineActor.OPS, Map.of("takeover", takeover));
                 }
             });
             return detail(id);
         });
+    }
+
+    /**
+     * Once a person has joined, a later "ok" may be answering them, so it must not confirm what the bot proposed.
+     * A write the customer already confirmed (WRITE_PENDING) is left alone.
+     */
+    private static void dropUnconfirmedAction(Conversation c) {
+        if (c.getState() == ConversationState.AWAITING_CONFIRMATION) {
+            c.setPendingActionJson(null);
+            c.setState(ConversationState.AWAITING_REPLY);
+        }
     }
 
     /** Stored as an OPS message; the model is not called. Refused once the customer has opted out. */
@@ -233,6 +245,8 @@ public class OpsService {
                 if (c.getState() == ConversationState.OPTED_OUT || s.isOptedOut()) {
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "Customer has opted out");
                 }
+                dropUnconfirmedAction(c);
+                conversations.save(c);
                 String masked = pii.mask(text, s);
                 Message m = new Message();
                 m.setConversationId(id);
